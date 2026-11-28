@@ -323,7 +323,9 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     // Opening it is the first page; paging back through it, or asking what arrived
     // since (after), is the same opening.
     if (!url.searchParams.has('antes') && since == null) await record(user, c, 'conversation_opened');
-    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null, after: since }) });
+    // held = who holds the conversation now, for the open one to follow it.
+    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null, after: since }),
+      ...(handoff ? { held: (await handoff.contact(c.contatoId))?.held ?? null } : {}) });
   });
 
   rota('POST', '/api/publico/bloquear', async ({ req, res, user }) => {

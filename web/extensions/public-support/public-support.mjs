@@ -304,7 +304,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // An owner's assistant's contacts, from newest to oldest, each with its last message
-    // (lastMessage, cut at LAST_MESSAGE_MAX chars). antes = ultima_em of the last one on the previous page.
+    // (lastMessage, cut at LAST_MESSAGE_MAX chars; by = the person who wrote it, when one did). antes = ultima_em of the last one on the previous page.
     // period {from, to} (YYYY-MM-DD, fuso): only the contacts with messages in it, ordered by
     // their last one in it; mensagens and ultimaEm count only that period.
     // segment (public-support-events.mjs inSegment): only some contacts.
@@ -316,10 +316,10 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
                 CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
                 (SELECT count(*)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) AS mensagens,
                 (SELECT coalesce(max(m.conversation), 0)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id) AS conversations,
-                last.role AS last_role, last.content AS last_content
+                last.role AS last_role, last.content AS last_content, last.sent_by_name AS last_by
            FROM ${S}.public_contacts c JOIN ${S}.agents a ON a.id = c.agent_id
            ${period ? `JOIN LATERAL (SELECT max(m.criado_em) AS ultima FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) p ON p.ultima IS NOT NULL` : ''}
-           LEFT JOIN LATERAL (SELECT m.role, left(m.content, $5) AS content FROM ${S}.public_messages m
+           LEFT JOIN LATERAL (SELECT m.role, m.sent_by_name, left(m.content, $5) AS content FROM ${S}.public_messages m
                                WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) last ON true
           WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some}
           ORDER BY ultima_em DESC LIMIT $4`, [agentId, userId, antes, Math.min(Math.max(1, limite | 0), CONTATOS_POR_PAGINA), LAST_MESSAGE_MAX * 2,
@@ -327,7 +327,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
         ...(r.held_at ? { held: { at: r.held_at, byId: r.held_by, by: r.held_by_name } } : {}),
-        ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content) } } : {}) }));
+        ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content), ...(r.last_by ? { by: r.last_by } : {}) } } : {}) }));
     },
 
     // An owner's contact's conversation, in order; antes = id of the oldest message already seen.

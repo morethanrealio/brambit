@@ -117,7 +117,7 @@ test('handoff: only who can change the assistant takes over; a blocked contact i
 });
 
 test('handoff: what the person writes leaves on the contact\'s channel, stays in the conversation under their name, and the assistant reads it when it gets the conversation back', async (t) => {
-  const { webStore, owner, admin, agent, calls, systems, says, ask, activity, wa } = await setup(t);
+  const { webStore, owner, admin, agent, calls, systems, says, ask, activity, wa, contacts } = await setup(t);
   const { contatoId: contactId } = await says('hello');
   await ask(admin, 'POST', HANDOFF_PATH, { contactId, held: true });
   await says('is anyone there?');
@@ -133,14 +133,17 @@ test('handoff: what the person writes leaves on the contact\'s channel, stays in
     ['assistant', 'Hi, Ana here. Your order ships today.', 'Ana Admin'], ['user', 'great, thanks', undefined], ['assistant', 'You are welcome.', 'Olga']]);
   // The open conversation asks only for what arrived since, and that is not another opening in the access log.
   const before = opened();
-  const since = (await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}&after=${first.body.message.id}`)).body.mensagens;
+  const { mensagens: since, held } = (await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}&after=${first.body.message.id}`)).body;
   assert.deepEqual([since.map((m) => m.content), opened()], [['great, thanks', 'You are welcome.'], before]);
+  // The screen follows who holds it, and the list says who wrote last.
+  assert.deepEqual([held.byId, held.by, (await contacts())[0].lastMessage], [admin, 'Ana Admin', { role: 'assistant', text: 'You are welcome.', by: 'Olga' }]);
   assert.deepEqual(activity.filter(([, action]) => action === 'reply_sent'), [[admin, 'reply_sent'], [owner, 'reply_sent']]);
   // The export says a person wrote it, without their name.
   const exported = (await ask(owner, 'GET', `/api/publico/exportar?contato=${contactId}`)).body;
   assert.deepEqual(exported.mensagens.filter((m) => m.fromPerson).map((m) => m.content), ['Hi, Ana here. Your order ships today.', 'You are welcome.']);
   assert.ok(!JSON.stringify(exported).includes('Ana Admin'));
   await ask(owner, 'POST', HANDOFF_PATH, { contactId, held: false });
+  assert.equal((await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}&after=${first.body.message.id}`)).body.held, null);
   assert.equal((await says('one more thing')).text, 'reply 2');
   assert.deepEqual(calls.at(-1), [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'reply 1' }, { role: 'user', content: 'is anyone there?' },
     { role: 'assistant', content: `${PERSON_NOTE}\nHi, Ana here. Your order ships today.` }, { role: 'user', content: 'great, thanks' },

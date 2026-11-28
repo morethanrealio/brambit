@@ -80,14 +80,16 @@ export function createHandoffStore(pool, { S = 'mtr_harness' } = {}) {
       return rows.length > 0;
     },
 
-    // What the reply route checks before a person's message goes out. lastInboundAt =
-    // when the contact last wrote (a page event is not a message).
+    // What the reply route checks before a person's message goes out, and who holds
+    // the contact (held, as take() gives it, or null). lastInboundAt = when the
+    // contact last wrote (a page event is not a message).
     async contact(contactId) {
       const { rows: [r] } = await pool.query(
-        `SELECT c.canal, c.endereco, c.agent_id, ${heldNow('c.')} AS held, c.bloqueado_em, c.parado_em,
+        `SELECT c.canal, c.endereco, c.agent_id, ${heldNow('c.')} AS held, c.held_at, c.held_by, c.held_by_name, c.bloqueado_em, c.parado_em,
                 (SELECT max(m.criado_em) FROM ${S}.public_messages m WHERE m.contact_id = c.id AND m.role = 'user' AND m.event IS NULL) AS last_inbound_at
            FROM ${S}.public_contacts c WHERE c.id = $1`, [contactId]);
-      return r ? { channel: r.canal, address: decMaybe(r.endereco), agentId: r.agent_id, held: r.held, blocked: !!r.bloqueado_em, stopped: !!r.parado_em, lastInboundAt: r.last_inbound_at } : null;
+      return r ? { channel: r.canal, address: decMaybe(r.endereco), agentId: r.agent_id, held: r.held ? { at: r.held_at, byId: r.held_by, by: r.held_by_name } : null,
+        blocked: !!r.bloqueado_em, stopped: !!r.parado_em, lastInboundAt: r.last_inbound_at } : null;
     },
 
     // Records what a person wrote to a contact they hold, in the conversation the
