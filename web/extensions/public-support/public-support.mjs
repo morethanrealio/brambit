@@ -19,7 +19,7 @@ import { HEALTH_GUARDRAIL } from '../../health-guardrail.mjs';
 import { normalizarSaidas, textoDasSaidas, keepLinksToSites, withoutLinksOutside } from './public-support-outputs.mjs';
 import { eventsSchema, measureLinks, inSegment, EVENT_KIND, EVENT_REF_MAX, KINDS_PER_STEP_MAX, FUNNEL_STEPS_MAX } from './public-support-events.mjs';
 import { testContactsSchema, markIfTest } from './public-support-test-contacts.mjs';
-import { handoffSchema, heldNow, HELD_HOURLY_MAX } from './public-support-handoff.mjs';
+import { handoffSchema, heldNow, HELD_HOURLY_MAX, asModelHistory, PERSON_INSTRUCTION } from './public-support-handoff.mjs';
 
 export const CANAIS_PUBLICOS = ['whatsapp', 'web'];
 export const HISTORICO_MAX = 40;      // contact messages that go back to the model
@@ -250,7 +250,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
         `SELECT id, agent_id, canal, endereco, criado_em, ultima_em, parado_em, bloqueado_em FROM ${S}.public_contacts WHERE id = $1`, [contatoId]);
       if (!c) return null;
       const { rows: msgs } = await pool.query(
-        `SELECT role, content, criado_em, conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id`, [contatoId]);
+        `SELECT role, content, criado_em, conversation, sent_by_name IS NOT NULL AS person FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id`, [contatoId]);
       const { rows: notas } = await pool.query(
         `SELECT chave, valor, atualizado_em FROM ${S}.public_contact_state WHERE contact_id = $1 ORDER BY chave`, [contatoId]);
       const { rows: events } = await pool.query(
@@ -260,7 +260,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return {
         contato: { id: c.id, agentId: c.agent_id, canal: c.canal, endereco: decMaybe(c.endereco), criadoEm: c.criado_em, ultimaEm: c.ultima_em, paradoEm: c.parado_em, bloqueadoEm: c.bloqueado_em },
         anotacoes: notas.map((n) => ({ chave: n.chave, valor: readNote(n.valor), atualizadoEm: n.atualizado_em })),
-        mensagens: msgs.map((m) => ({ role: m.role, content: m.content, criadoEm: m.criado_em, conversation: m.conversation })),
+        mensagens: msgs.map((m) => ({ role: m.role, content: m.content, criadoEm: m.criado_em, conversation: m.conversation, ...(m.person ? { fromPerson: true } : {}) })),
         events: events.map((e) => ({ kind: e.kind, ref: e.ref, at: e.at })),
         links: links.map((l) => ({ url: l.url, ref: l.ref, createdAt: l.created_at })),
       };
@@ -331,15 +331,17 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // An owner's contact's conversation, in order; antes = id of the oldest message already seen.
-    async conversaDoDono(userId, contatoId, { antes = null, limite = CONVERSA_POR_PAGINA } = {}) {
+    // after = id of the newest one already seen: only what arrived since, oldest first.
+    // by = the person who wrote the message in the assistant's place (public-support-handoff.mjs).
+    async conversaDoDono(userId, contatoId, { antes = null, after = null, limite = CONVERSA_POR_PAGINA } = {}) {
       const { rows } = await pool.query(
-        `SELECT id, role, content, criado_em, conversation FROM (
-           SELECT m.id, m.role, m.content, m.criado_em, m.conversation FROM ${S}.public_messages m
+        `SELECT id, role, content, criado_em, conversation, sent_by_name FROM (
+           SELECT m.id, m.role, m.content, m.criado_em, m.conversation, m.sent_by_name FROM ${S}.public_messages m
              JOIN ${S}.public_contacts c ON c.id = m.contact_id JOIN ${S}.agents a ON a.id = c.agent_id
-            WHERE m.contact_id = $1 AND a.user_id = $2 AND ($3::bigint IS NULL OR m.id < $3)
-            ORDER BY m.id DESC LIMIT $4) t ORDER BY id`,
-        [contatoId, userId, antes, Math.min(Math.max(1, limite | 0), CONVERSA_POR_PAGINA)]);
-      return rows.map((r) => ({ id: Number(r.id), role: r.role, content: r.content, criadoEm: r.criado_em, conversation: r.conversation }));
+            WHERE m.contact_id = $1 AND a.user_id = $2 AND ($3::bigint IS NULL OR m.id < $3) AND ($5::bigint IS NULL OR m.id > $5)
+            ORDER BY m.id ${after == null ? 'DESC' : 'ASC'} LIMIT $4) t ORDER BY id`,
+        [contatoId, userId, antes, Math.min(Math.max(1, limite | 0), CONVERSA_POR_PAGINA), after]);
+      return rows.map((r) => ({ id: Number(r.id), role: r.role, content: r.content, criadoEm: r.criado_em, conversation: r.conversation, ...(r.sent_by_name ? { by: r.sent_by_name } : {}) }));
     },
 
     // LGPD: deletes the contact, the messages and the notes (cascade).
@@ -377,12 +379,13 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
 
     // The model reads its past answers as it wrote them (model_content), not their
     // text version: a history of text versions teaches it to answer in that format.
-    // conversation: only that conversation's messages (null = all).
+    // conversation: only that conversation's messages (null = all). person = a person
+    // wrote it in the assistant's place (asModelHistory turns the rows into what the model takes).
     async historico(contatoId, limite = HISTORICO_MAX, conversation = null) {
       const { rows } = await pool.query(
-        `SELECT role, content FROM (SELECT id, role, coalesce(model_content, content) AS content FROM ${S}.public_messages
+        `SELECT role, content, person FROM (SELECT id, role, coalesce(model_content, content) AS content, sent_by_name IS NOT NULL AS person FROM ${S}.public_messages
            WHERE contact_id = $1 AND ($3::integer IS NULL OR conversation = $3) ORDER BY id DESC LIMIT $2) t ORDER BY id`, [contatoId, limite, conversation]);
-      return rows.map((r) => ({ role: r.role, content: r.content }));
+      return rows.map((r) => ({ role: r.role, content: r.content, ...(r.person ? { person: true } : {}) }));
     },
 
     // The conversation a message arriving now belongs to: the last message's, or the
@@ -861,11 +864,14 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       const credito = await saldo(agente.user_id);
       if (!credito || credito.over !== false) return indisponivel('sem_saldo');
       if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return indisponivel('teto_diario');
-      const history = await store.historico(contato.id, HISTORICO_MAX, conversation);
+      // What a person from the team and the contact wrote to each other while the
+      // conversation was held is part of it (public-support-handoff.mjs).
+      const past = await store.historico(contato.id, HISTORICO_MAX, conversation);
+      const { history, pending, person } = asModelHistory(past);
       const [edited, defaults] = await Promise.all([editedTexts(agente.agent_id), defaultTexts(agente.agent_id)]);
       const texts = { written: edited.written || defaults.written, spoken: defaults.spoken == null ? null : edited.spoken || defaults.spoken };
       const ctx = { agente: { agentId: agente.agent_id, nome: agente.nome }, contato: { id: contato.id, canal: contato.canal, endereco: contato.endereco },
-        canal, mensagem: msg, event: ev, primeira: !history.length, texts,
+        canal, mensagem: msg, event: ev, primeira: !past.length, texts,
         estado: () => store.estado(contato.id), lembrar: (chave, valor) => store.lembrar(contato.id, chave, valor),
         track: trackFor(agente.agent_id, contato.id) };
       if (imagesOnRequest && imagens?.length && (await gancho('photoRequested', ctx))?.requested !== true) {
@@ -882,13 +888,13 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       }
       const tools = registro(agente, contato, msg);
       const system = promptPublico({ nome: agente.nome, base: typeof antes?.instrucoes === 'string' ? antes.instrucoes : texts.written, instrucoes: agente.instrucoes,
-        canal, instrucoesExtras: ferramentas?.instrucoes(new Set(tools.map.keys())) || [], installationPrompt: edited.installation });
+        canal, instrucoesExtras: [...(ferramentas?.instrucoes(new Set(tools.map.keys())) || []), ...(person ? [PERSON_INSTRUCTION] : [])], installationPrompt: edited.installation });
       let text = '', termination = 'error', modelCalls = 0;
       const toolResults = [];
       const onEvent = (e) => { if (e?.type === 'tool_result') toolResults.push(e); };
       try {
         const images = !ev && Array.isArray(imagens) && imagens.length ? imagens : undefined;
-        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(msg, agora()), images, history, maxSteps: PASSOS_MAX, onEvent, retainedToolResult: retainedByTool(tools) });
+        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(pending ? `${pending}\n\n${msg}` : msg, agora()), images, history, maxSteps: PASSOS_MAX, onEvent, retainedToolResult: retainedByTool(tools) });
         termination = r.termination || 'unknown';
         modelCalls = (r.usages || []).length;
         await recordUsage(r.usages || [], ident);

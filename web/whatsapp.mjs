@@ -272,7 +272,17 @@ function billWa(userId, n, meta = {}) {
 
 // 5-min margin at the edge: Meta's clock isn't ours, and a session message
 // sent at 23:59 of the limit arrives as an async failure.
-const WA_WINDOW_MS = 24 * 3600_000 - 5 * 60_000;
+export const WA_WINDOW_MS = 24 * 3600_000 - 5 * 60_000;
+
+// What a person writes to a contact without an account, in the assistant's place
+// (extensions/public-support/public-support-handoff.mjs). A session text, billed to
+// the owner like the assistant's reply. The caller checks the window (WA_WINDOW_MS
+// since the contact last wrote): Meta accepts a text outside it and drops it later.
+export async function sendWhatsAppPublicReply(to, text, { userId, agentId } = {}) {
+  const wamids = await sendText(to, text, { requireReceipt: true });
+  billWa(userId, wamids.length, { agentId });
+  return wamids;
+}
 
 // PROACTIVE send with the BEST possible formatting. Inside the 24h window (the
 // user sent a message less than 24h ago), the Cloud API allows sending a SESSION

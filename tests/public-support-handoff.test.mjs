@@ -11,7 +11,7 @@ const { createPublicoStore, createAtendimentoPublico } = await import('../web/ex
 const { registrarRotasDoDono } = await import('../web/extensions/public-support/public-support-owner.mjs');
 const { createRotas } = await import('../web/routes.mjs');
 const { createPublicWebStore } = await import('../web/extensions/public-support/public-web.mjs');
-const { createHandoffStore, HANDOFF_PATH, HANDOFF_IDLE_HOURS } = await import('../web/extensions/public-support/public-support-handoff.mjs');
+const { createHandoffStore, asModelHistory, HANDOFF_PATH, REPLY_PATH, REPLY_MAX, HANDOFF_IDLE_HOURS, PERSON_NOTE, PERSON_INSTRUCTION } = await import('../web/extensions/public-support/public-support-handoff.mjs');
 
 // owner, admin and viewer reach the assistant (the last two as members of its client area); stranger doesn't.
 async function setup(t, config = {}) {
@@ -29,21 +29,28 @@ async function setup(t, config = {}) {
   const pool = { query, async connect() { const before = queue; let free; queue = new Promise((r) => { free = r; }); await before; return { query, release: free }; } };
   const store = createPublicoStore(pool); await store.init(); await store.init();
   await store.configurar(agent, owner, { ativo: true, ...config });
-  const calls = [];
+  const calls = [], systems = [];
   const provider = () => ({ name: 'fake', async complete(input) {
-    calls.push(structuredClone(input.messages));
+    calls.push(structuredClone(input.messages)); systems.push(input.system);
     return { stop: 'end', text: 'reply ' + calls.length, usage: { in: 1, out: 1 } };
   } });
   const { turno } = createAtendimentoPublico({ store, makeProvider: provider, recordUsage: async () => {}, saldo: async () => ({ over: false }), agora: () => 'now', log: { error() {}, info() {} } });
-  const says = (mensagem, endereco = '5511000000001') => turno({ agentId: agent, canal: 'whatsapp', endereco, mensagem });
+  const says = (mensagem, endereco = '5511000000001', canal = 'whatsapp') => turno({ agentId: agent, canal, endereco, mensagem });
   const roles = { [owner]: 'owner', [admin]: 'admin', [viewer]: 'viewer' };
   const access = async (userId) => (roles[userId] ? { ownerId: owner, role: roles[userId] } : null);
   const areas = { contactAccess: access, agentAccess: async (userId, agentId) => { const a = await access(userId); return a && { ...a, agentId }; } };
   const activity = [];
   const rotas = createRotas();
   const send = (res, status, body) => Object.assign(res, { status, body });
-  registrarRotasDoDono({ rotas, store, webStore: createPublicWebStore(pool), send, fail: (res, st, msg, e) => { throw e; }, tooManyRequests: () => false, agenteDoNumero: () => agent,
-    areas, activity: { record: async (line) => activity.push([line.actorId, line.action]) }, handoff: createHandoffStore(pool) });
+  // The installation's number: wa.sent = what left on it; wa.fail = the error the next send throws.
+  const wa = { on: true, sent: [], fail: null };
+  const whatsappReply = { enabled: () => wa.on, windowMs: 24 * 3600_000, async send(to, text, ident) {
+    if (wa.fail) { const e = wa.fail; wa.fail = null; throw e; }
+    wa.sent.push([to, text, ident]);
+  } };
+  const webStore = createPublicWebStore(pool);
+  registrarRotasDoDono({ rotas, store, webStore, send, fail: (res, st, msg, e) => { if (st === 500) throw e; return send(res, st, { error: msg }); }, tooManyRequests: () => false, agenteDoNumero: () => agent,
+    areas, activity: { record: async (line) => activity.push([line.actorId, line.action]) }, handoff: createHandoffStore(pool), whatsappReply });
   const names = { [owner]: 'Olga', [admin]: 'Ana Admin' };
   const ask = async (who, method, path, body) => {
     const req = Readable.from(body ? [JSON.stringify(body)] : []); req.method = method;
@@ -53,7 +60,7 @@ async function setup(t, config = {}) {
   };
   const contacts = async () => (await ask(owner, 'GET', `/api/publico/contatos?agente=${agent}`)).body.contatos;
   const conversation = async (contactId) => (await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}`)).body.mensagens.map((m) => [m.role, m.content]);
-  return { db, store, owner, admin, viewer, stranger, agent, calls, says, ask, activity, contacts, conversation };
+  return { db, store, webStore, owner, admin, viewer, stranger, agent, calls, systems, says, ask, activity, contacts, conversation, wa };
 }
 
 test('handoff: while a person holds the conversation the contact is recorded and the assistant is silent; handed back, it reads what was said', async (t) => {
@@ -82,8 +89,9 @@ test('handoff: while a person holds the conversation the contact is recorded and
   // What the contact wrote meanwhile doesn't count against their hourly limit (3) and the model reads it.
   const back = await says('thanks');
   assert.equal(back.text, 'reply 3');
-  const read = JSON.stringify(calls.at(-1));
-  for (const text of ['hello', 'is anyone there?', 'I need help with my order', 'it is late', 'thanks']) assert.ok(read.includes(text), text);
+  // As turns that alternate: what nobody answered goes with the message that arrives now.
+  assert.deepEqual(calls.at(-1), [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'reply 1' },
+    { role: 'user', content: 'is anyone there?\n\nI need help with my order\n\nit is late\n\nthanks\n\n(Contexto do sistema: agora é now.)' }]);
 });
 
 test('handoff: only who can change the assistant takes over; a blocked contact is not taken; a forgotten one goes back to the assistant', async (t) => {
@@ -106,4 +114,83 @@ test('handoff: only who can change the assistant takes over; a blocked contact i
   assert.equal((await contacts())[0].held, undefined);
   assert.equal((await says('hello again')).text, 'reply 2');
   assert.equal(calls.length, 2);
+});
+
+test('handoff: what the person writes leaves on the contact\'s channel, stays in the conversation under their name, and the assistant reads it when it gets the conversation back', async (t) => {
+  const { webStore, owner, admin, agent, calls, systems, says, ask, activity, wa } = await setup(t);
+  const { contatoId: contactId } = await says('hello');
+  await ask(admin, 'POST', HANDOFF_PATH, { contactId, held: true });
+  await says('is anyone there?');
+  const first = await ask(admin, 'POST', REPLY_PATH, { contactId, text: '  Hi, Ana here. Your order ships today.  ' });
+  assert.deepEqual([first.status, first.body.message.role, first.body.message.content, first.body.message.by], [200, 'assistant', 'Hi, Ana here. Your order ships today.', 'Ana Admin']);
+  assert.deepEqual(wa.sent, [['5511000000001', 'Hi, Ana here. Your order ships today.', { userId: owner, agentId: agent }]]);
+  await says('great, thanks');
+  assert.equal((await ask(owner, 'POST', REPLY_PATH, { contactId, text: 'You are welcome.' })).status, 200);
+  assert.equal(calls.length, 1, 'the model was called for a held contact');
+  const opened = () => activity.filter(([, action]) => action === 'conversation_opened').length;
+  const all = (await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}`)).body.mensagens;
+  assert.deepEqual(all.map((m) => [m.role, m.content, m.by]), [['user', 'hello', undefined], ['assistant', 'reply 1', undefined], ['user', 'is anyone there?', undefined],
+    ['assistant', 'Hi, Ana here. Your order ships today.', 'Ana Admin'], ['user', 'great, thanks', undefined], ['assistant', 'You are welcome.', 'Olga']]);
+  // The open conversation asks only for what arrived since, and that is not another opening in the access log.
+  const before = opened();
+  const since = (await ask(owner, 'GET', `/api/publico/conversa?contato=${contactId}&after=${first.body.message.id}`)).body.mensagens;
+  assert.deepEqual([since.map((m) => m.content), opened()], [['great, thanks', 'You are welcome.'], before]);
+  assert.deepEqual(activity.filter(([, action]) => action === 'reply_sent'), [[admin, 'reply_sent'], [owner, 'reply_sent']]);
+  // The export says a person wrote it, without their name.
+  const exported = (await ask(owner, 'GET', `/api/publico/exportar?contato=${contactId}`)).body;
+  assert.deepEqual(exported.mensagens.filter((m) => m.fromPerson).map((m) => m.content), ['Hi, Ana here. Your order ships today.', 'You are welcome.']);
+  assert.ok(!JSON.stringify(exported).includes('Ana Admin'));
+  await ask(owner, 'POST', HANDOFF_PATH, { contactId, held: false });
+  assert.equal((await says('one more thing')).text, 'reply 2');
+  assert.deepEqual(calls.at(-1), [{ role: 'user', content: 'hello' }, { role: 'assistant', content: 'reply 1' }, { role: 'user', content: 'is anyone there?' },
+    { role: 'assistant', content: `${PERSON_NOTE}\nHi, Ana here. Your order ships today.` }, { role: 'user', content: 'great, thanks' },
+    { role: 'assistant', content: `${PERSON_NOTE}\nYou are welcome.` }, { role: 'user', content: 'one more thing\n\n(Contexto do sistema: agora é now.)' }]);
+  assert.deepEqual(systems.map((x) => x.includes(PERSON_INSTRUCTION)), [false, true]);
+  // On the web nothing is pushed: the visitor's page reads the reply from the conversation.
+  const visitor = 'browser:0123456789abcdef';
+  const web = await says('hi from the site', visitor, 'web');
+  await ask(owner, 'POST', HANDOFF_PATH, { contactId: web.contatoId, held: true });
+  assert.equal((await ask(owner, 'POST', REPLY_PATH, { contactId: web.contatoId, text: 'A person here now.' })).status, 200);
+  assert.equal(wa.sent.length, 2);
+  assert.deepEqual((await webStore.history(agent, visitor)).map((m) => [m.role, m.text]).at(-1), ['assistant', 'A person here now.']);
+});
+
+test('handoff: a reply is refused unless the contact is held by someone who can change the assistant and, on WhatsApp, wrote within the window', async (t) => {
+  const { db, store, owner, viewer, stranger, says, ask, conversation, wa } = await setup(t);
+  const { contatoId: contactId } = await says('hello');
+  const reply = async (who, text = 'hi') => { const r = await ask(who, 'POST', REPLY_PATH, { contactId, text }); return [r.status, r.body.error ?? r.body.partial ?? null]; };
+  assert.deepEqual(await reply(owner), [409, 'not_held']);
+  await ask(owner, 'POST', HANDOFF_PATH, { contactId, held: true });
+  assert.deepEqual([await reply(viewer), (await ask(stranger, 'POST', REPLY_PATH, { contactId, text: 'hi' })).status], [[403, 'forbidden'], 404]);
+  assert.deepEqual([await reply(owner, '   '), await reply(owner, 'x'.repeat(REPLY_MAX + 1)), await reply(owner, 7)], [[400, 'text_invalid'], [400, 'text_invalid'], [400, 'text_invalid']]);
+  // The contact last wrote more than the window ago: Meta would take the text and drop it.
+  await db.query(`UPDATE mtr_harness.public_messages SET criado_em = now() - interval '25 hours' WHERE contact_id = $1`, [contactId]);
+  assert.deepEqual(await reply(owner), [409, 'window_closed']);
+  await says('are you there?');
+  wa.on = false;
+  assert.deepEqual(await reply(owner), [409, 'channel_unavailable']);
+  wa.on = true;
+  wa.fail = new Error('graph down');
+  assert.deepEqual(await reply(owner), [502, 'not_delivered']);
+  assert.deepEqual([wa.sent, await conversation(contactId)], [[], [['user', 'hello'], ['assistant', 'reply 1'], ['user', 'are you there?']]]);
+  // A long text that left in part was read by the contact, so it is recorded.
+  wa.fail = Object.assign(new Error('second part failed'), { wamids: ['wamid.1'] });
+  assert.deepEqual(await reply(owner, 'a long one'), [200, true]);
+  assert.deepEqual((await conversation(contactId)).at(-1), ['assistant', 'a long one']);
+  // Writing counts as acting on it: the day without the person starts again.
+  await db.query(`UPDATE mtr_harness.public_contacts SET held_active_at = now() - interval '${HANDOFF_IDLE_HOURS - 1} hours' WHERE id = $1`, [contactId]);
+  assert.deepEqual(await reply(owner), [200, null]);
+  assert.equal((await db.query(`SELECT held_active_at > now() - interval '1 minute' AS fresh FROM mtr_harness.public_contacts WHERE id = $1`, [contactId])).rows[0].fresh, true);
+  assert.equal((await says('parar')).motivo, 'parado');
+  assert.deepEqual(await reply(owner), [409, 'contact_stopped']);
+  assert.equal((await says('voltar')).motivo, 'voltou');
+  await ask(owner, 'POST', HANDOFF_PATH, { contactId, held: false });
+  assert.deepEqual(await reply(owner), [409, 'not_held']);
+});
+
+test('handoff: the model takes a conversation only the assistant answered as it is, and one cut at a person\'s message starts at the contact', () => {
+  const plain = [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }];
+  assert.deepEqual(asModelHistory(plain), { history: plain, pending: null, person: false });
+  assert.deepEqual(asModelHistory([{ role: 'assistant', content: 'x', person: true }, { role: 'assistant', content: 'y', person: true }, { role: 'user', content: 'c' }]),
+    { history: [], pending: 'c', person: true });
 });

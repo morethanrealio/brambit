@@ -1314,6 +1314,7 @@
     "activity_template_used": "Usó la herramienta del panel {template}",
     "activity_conversation_taken": "Asumió una conversación en lugar del asistente",
     "activity_conversation_released": "Devolvió una conversación al asistente",
+    "activity_reply_sent": "Escribió a un contacto en lugar del asistente",
     "profile_filter": "Filtrar por perfil",
     "profile_filter_all": "Todos",
     "profile_download": "Descargar hoja de cálculo (CSV)",

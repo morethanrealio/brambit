@@ -1314,6 +1314,7 @@
     "activity_template_used": "Used the panel tool {template}",
     "activity_conversation_taken": "Took over a conversation from the assistant",
     "activity_conversation_released": "Handed a conversation back to the assistant",
+    "activity_reply_sent": "Wrote to a contact in the assistant's place",
     "profile_filter": "Filter by profile",
     "profile_filter_all": "Everyone",
     "profile_download": "Download spreadsheet (CSV)",

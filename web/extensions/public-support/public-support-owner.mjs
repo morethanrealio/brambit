@@ -19,7 +19,7 @@ import { EVENTS_PATH, eventsCsv, csvCell } from './public-support-events.mjs';
 import { normalizaIdioma, defaultLanguage } from '../../locale.mjs';
 import { TEST_CONTACTS_PATH, TEST_CONTACTS_MAX, normalizeTestContact } from './public-support-test-contacts.mjs';
 import { TEMPLATE_BODY_MAX } from './public-support-panel.mjs';
-import { HANDOFF_PATH } from './public-support-handoff.mjs';
+import { HANDOFF_PATH, REPLY_PATH, REPLY_MAX } from './public-support-handoff.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuid = (v) => (UUID.test(String(v || '')) ? String(v) : null);
@@ -129,8 +129,10 @@ export function camposDaConfig(b = {}) {
 // panel (public-support-panel.mjs) = the menu items and templates each assistant's panel shows; a route of
 // an item that is off answers 404, as for an assistant you cannot reach. null = every item on, no templates.
 // handoff (public-support-handoff.mjs) = a person takes a contact's conversation over from the assistant.
+// whatsappReply = { enabled(), windowMs, send(to, text, {userId, agentId}) }: how what that person writes
+// reaches a contact on the installation's number; null = it can't.
 export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available = async () => true,
-  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null, handoff = null }) {
+  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null, handoff = null, whatsappReply = null }) {
   // Wraps each route: session, no cache, request limit and no-detail error.
   const rota = (metodo, caminho, tratar) => rotas.registrar(metodo, caminho, async (req, res, url, ctx) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -316,9 +318,12 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     const c = await contatoDoPedido(user, url.searchParams.get('contato'));
     if (!c) return naoAchei(res);
     const antes = Number(url.searchParams.get('antes'));
-    // Opening it is the first page; paging back through it is the same opening.
-    if (!url.searchParams.has('antes')) await record(user, c, 'conversation_opened');
-    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null }) });
+    const after = Number(url.searchParams.get('after'));
+    const since = Number.isSafeInteger(after) && after > 0 ? after : null;
+    // Opening it is the first page; paging back through it, or asking what arrived
+    // since (after), is the same opening.
+    if (!url.searchParams.has('antes') && since == null) await record(user, c, 'conversation_opened');
+    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null, after: since }) });
   });
 
   rota('POST', '/api/publico/bloquear', async ({ req, res, user }) => {
@@ -351,6 +356,40 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     avatar?.contactClosed(c.contatoId);
     await record(user, c, 'conversation_taken');
     return send(res, 200, { ok: true, held });
+  });
+
+  // What the person holding a conversation writes to the contact. It leaves on the
+  // contact's channel first and is recorded once it left. On WhatsApp a free text
+  // only reaches a contact who wrote within whatsappReply.windowMs: Meta takes a
+  // later one and drops it, so it is refused here. On the web the visitor's page
+  // reads it from the conversation.
+  if (handoff) rota('POST', REPLY_PATH, async ({ req, res, user }) => {
+    const b = await readBody(req);
+    const c = await contatoDoPedido(user, b.contactId);
+    if (!c) return naoAchei(res);
+    if (!canEdit(c.role)) return forbidden(res);
+    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    if (!text || text.length > REPLY_MAX) return send(res, 400, { error: 'text_invalid' });
+    const contact = await handoff.contact(c.contatoId);
+    if (!contact) return naoAchei(res);
+    if (contact.blocked) return send(res, 409, { error: 'contact_blocked' });
+    if (contact.stopped) return send(res, 409, { error: 'contact_stopped' });
+    if (!contact.held) return send(res, 409, { error: 'not_held' });
+    let partial = false;
+    if (contact.channel === 'whatsapp') {
+      if (!whatsappReply?.enabled() || agenteDoNumero() !== c.agentId) return send(res, 409, { error: 'channel_unavailable' });
+      if (!contact.lastInboundAt || Date.now() - new Date(contact.lastInboundAt).getTime() >= whatsappReply.windowMs) return send(res, 409, { error: 'window_closed' });
+      try { await whatsappReply.send(contact.address, text, { userId: c.ownerId, agentId: c.agentId }); }
+      catch (e) {
+        // A long text goes out in parts: when some left, the contact read them, so it is recorded.
+        if (!e?.wamids?.length) return fail(res, 502, 'not_delivered', e);
+        partial = true;
+      }
+    }
+    const message = await handoff.reply(c.contatoId, user, text);
+    if (!message) return naoAchei(res);
+    await record(user, c, 'reply_sent');
+    return send(res, 200, { ok: true, message, ...(partial ? { partial: true } : {}) });
   });
 
   rota('POST', '/api/publico/apagar', async ({ req, res, user }) => {

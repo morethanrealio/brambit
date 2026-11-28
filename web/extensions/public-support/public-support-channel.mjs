@@ -10,6 +10,7 @@
 import { defaultTimezone } from '../../locale.mjs';
 import { randomUUID } from 'node:crypto';
 import { sttEnabled, audioForUse, transcribeAudio } from '../../media.mjs';
+import { waEnabled, sendWhatsAppPublicReply, WA_WINDOW_MS } from '../../whatsapp.mjs';
 import { markVoiceInput } from '../../voice-input.mjs';
 import { createPublicoStore, createAtendimentoPublico, esquemaPublico, RESPOSTA_INDISPONIVEL } from './public-support.mjs';
 import { registrarRotasDoDono } from './public-support-owner.mjs';
@@ -115,7 +116,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
       send, fail, tooManyRequests, clientIp, available });
     registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available, prompts, defaultTexts: atendimento.defaultTexts, avatar: face || null, areas: clientAreas ? areas : null,
       metrics: createMetricsStore(pool, { S }), metricCards: atendimento.metricCards, metricHide: atendimento.metricHide, metricSegment: atendimento.metricSegment, contactProfiles: atendimento.contactProfiles,
-      contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel, handoff: createHandoffStore(pool, { S }) });
+      contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel, handoff: createHandoffStore(pool, { S }),
+      whatsappReply: { enabled: waEnabled, windowMs: WA_WINDOW_MS, send: sendWhatsAppPublicReply } });
     if (clientAreas) registerClientAreaRoutes({ rotas, areas, send, fail, tooManyRequests, publicBase, log, activity });
     accountScope?.register(panelScope(areas));
     registerClickRoute({ rotas, events, send, log });
