@@ -1312,6 +1312,8 @@
     "activity_password_link": "Gerou um link de nova senha para {email} ({area})",
     "activity_test_contacts_changed": "Mudou os contatos de teste",
     "activity_template_used": "Usou a ferramenta do painel {template}",
+    "activity_conversation_taken": "Assumiu uma conversa no lugar do assistente",
+    "activity_conversation_released": "Devolveu uma conversa ao assistente",
     "profile_filter": "Filtrar pelo perfil",
     "profile_filter_all": "Todos",
     "profile_download": "Baixar planilha (CSV)",

@@ -19,6 +19,7 @@ import { HEALTH_GUARDRAIL } from '../../health-guardrail.mjs';
 import { normalizarSaidas, textoDasSaidas, keepLinksToSites, withoutLinksOutside } from './public-support-outputs.mjs';
 import { eventsSchema, measureLinks, inSegment, EVENT_KIND, EVENT_REF_MAX, KINDS_PER_STEP_MAX, FUNNEL_STEPS_MAX } from './public-support-events.mjs';
 import { testContactsSchema, markIfTest } from './public-support-test-contacts.mjs';
+import { handoffSchema, heldNow, HELD_HOURLY_MAX } from './public-support-handoff.mjs';
 
 export const CANAIS_PUBLICOS = ['whatsapp', 'web'];
 export const HISTORICO_MAX = 40;      // contact messages that go back to the model
@@ -107,7 +108,7 @@ export const esquemaPublico = (S) => `
  ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS avatar_max_sessions integer NOT NULL DEFAULT ${AVATAR_MAX_SESSIONS} CHECK (avatar_max_sessions BETWEEN 1 AND ${AVATAR_SESSIONS_MAX});
 ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS conversation_idle_minutes integer CHECK (conversation_idle_minutes BETWEEN 1 AND ${CONVERSATION_IDLE_MAX});
  ALTER TABLE ${S}.public_messages ADD COLUMN IF NOT EXISTS conversation integer NOT NULL DEFAULT 1;
-${eventsSchema(S)}${testContactsSchema(S)}`;
+${eventsSchema(S)}${testContactsSchema(S)}${handoffSchema(S)}`;
 
 const texto = (v, max) => String(v ?? '').replace(/\u0000/g, '').trim().slice(0, max);
 // A note may hold personal data (a name, an e-mail), so it is stored like the
@@ -192,11 +193,11 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       const { rows } = await pool.query(
         `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco) VALUES ($1, $2, $3, $4)
          ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()
-         RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, (xmax = 0) AS novo`,
+         RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, ${heldNow()} AS held, (xmax = 0) AS novo`,
         [agentId, canal, chave, encMaybe(end)]);
       const r = rows[0];
       if (r.novo && canal === 'whatsapp') await markIfTest(pool, S, r.id, end);
-      return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em };
+      return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em, held: r.held };
     },
 
     // "parar": the assistant stops answering this contact until they send "voltar".
@@ -210,10 +211,11 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // Contact's messages in the last hour (the ones sent to the model are recorded).
-    async mensagensNaUltimaHora(contatoId) {
+    // held: the ones a person holding the conversation got instead (public-support-handoff.mjs).
+    async mensagensNaUltimaHora(contatoId, { held = false } = {}) {
       const { rows } = await pool.query(
         `SELECT count(*)::int AS n FROM ${S}.public_messages
-          WHERE contact_id = $1 AND role = 'user' AND criado_em > now() - interval '1 hour'`, [contatoId]);
+          WHERE contact_id = $1 AND role = 'user' AND held = $2 AND criado_em > now() - interval '1 hour'`, [contatoId, held]);
       return rows[0].n;
     },
 
@@ -221,7 +223,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     async agentMessagesLastHour(agentId, max) {
       const { rows } = await pool.query(
         `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${S}.public_messages m JOIN ${S}.public_contacts c ON c.id = m.contact_id
-          WHERE c.agent_id = $1 AND m.role = 'user' AND m.criado_em > now() - interval '1 hour' LIMIT $2) x`, [agentId, max]);
+          WHERE c.agent_id = $1 AND m.role = 'user' AND NOT m.held AND m.criado_em > now() - interval '1 hour' LIMIT $2) x`, [agentId, max]);
       return rows[0].n;
     },
 
@@ -311,6 +313,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       const [some, sp] = segment ? inSegment(S, segment, period ? 9 : 6, 'c.id') : ['true', []];
       const { rows } = await pool.query(
         `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em,
+                CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
                 (SELECT count(*)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) AS mensagens,
                 (SELECT coalesce(max(m.conversation), 0)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id) AS conversations,
                 last.role AS last_role, last.content AS last_content
@@ -323,6 +326,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
           ...(period ? [period.from, period.to, fuso] : []), ...sp]);
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
+        ...(r.held_at ? { held: { at: r.held_at, byId: r.held_by, by: r.held_by_name } } : {}),
         ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content) } } : {}) }));
     },
 
@@ -392,14 +396,15 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // conversation: the turn's (currentConversation); without it, the last message's.
+    // A message with held: true was recorded while a person held the conversation.
     registrar(contatoId, mensagens, conversation = null) {
       return transacao(async (c) => {
         for (const m of mensagens) {
           const content = texto(m.content, 20000), modelContent = texto(m.modelContent, 20000);
-          await c.query(`INSERT INTO ${S}.public_messages (contact_id, role, content, outputs, event, model_content, conversation)
-             VALUES ($1, $2, $3, $4, $5, $6, coalesce($7::integer, (SELECT conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id DESC LIMIT 1), 1))`,
+          await c.query(`INSERT INTO ${S}.public_messages (contact_id, role, content, outputs, event, model_content, held, conversation)
+             VALUES ($1, $2, $3, $4, $5, $6, $8, coalesce($7::integer, (SELECT conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id DESC LIMIT 1), 1))`,
             [contatoId, m.role, content, m.outputs?.length ? JSON.stringify(m.outputs) : null, m.event ? JSON.stringify(m.event) : null,
-              modelContent && modelContent !== content ? modelContent : null, conversation]);
+              modelContent && modelContent !== content ? modelContent : null, conversation, m.held === true]);
         }
         await c.query(`UPDATE ${S}.public_contacts SET ultima_em = now() WHERE id = $1`, [contatoId]);
       });
@@ -840,6 +845,12 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
         await store.parar(contato.id, false);
         return { text: RESPOSTA_VOLTOU, motivo: 'voltou', ...ident };
       }
+      // A person holds the conversation: the message is recorded for them to read, in
+      // the conversation they took over, and the assistant stays silent.
+      if (contato.held) {
+        if (!(await heldFull(contato))) await store.registrar(contato.id, [{ ...entrada, held: true }], await store.currentConversation(contato.id));
+        return { text: null, motivo: 'held', ...ident };
+      }
       const limited = await hourlyLimit(agente, contato, ident);
       if (limited) return limited;
       const conversation = await store.currentConversation(contato.id, agente.conversation_idle_minutes ?? null);
@@ -909,6 +920,9 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     }).then((r) => (heard === null ? r : { ...r, heard }));
   }
 
+  // A held contact's messages don't reach the model, so only a flood of them is left out.
+  const heldFull = async (contato) => await store.mensagensNaUltimaHora(contato.id, { held: true }) >= HELD_HOURLY_MAX;
+
   async function hourlyLimit(agente, contato, ident) {
     if (await store.mensagensNaUltimaHora(contato.id) >= agente.limite_por_hora) {
       const avisar = await store.avisarLimite(contato.id);
@@ -926,14 +940,20 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // the daily cap), so a flood of audio pays no transcription. A stopped contact
   // gets silence, as for anything but the typed "come back". Nothing is recorded
   // here. → { result } to end the turn, or { heard }.
+  // A held contact's voice message is transcribed for the person to read, under the
+  // same credit and cap; one that can't be is left out in silence, as the assistant is.
   async function hear(agente, contato, ident, audio) {
     if (contato.bloqueadoEm) return { result: { text: null, motivo: 'bloqueado', ...ident } };
     if (contato.paradoEm) return { result: { text: null, motivo: 'parado', ...ident } };
-    const limited = await hourlyLimit(agente, contato, ident);
-    if (limited) return { result: limited };
+    const unheard = (text, motivo) => ({ result: contato.held ? { text: null, motivo: 'held', ...ident } : { text, motivo, ...ident } });
+    if (contato.held) { if (await heldFull(contato)) return unheard(); }
+    else {
+      const limited = await hourlyLimit(agente, contato, ident);
+      if (limited) return { result: limited };
+    }
     const credito = await saldo(agente.user_id);
-    if (!credito || credito.over !== false) return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'sem_saldo', ...ident } };
-    if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'teto_diario', ...ident } };
+    if (!credito || credito.over !== false) return unheard(RESPOSTA_INDISPONIVEL, 'sem_saldo');
+    if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return unheard(RESPOSTA_INDISPONIVEL, 'teto_diario');
     try {
       const { text: said, usage } = await listen(audio);
       if (usage) await recordUsage([usage], ident);
@@ -941,7 +961,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       return heard ? { heard } : { result: { text: null, motivo: 'vazia', heard: '', ...ident } };
     } catch (e) {
       log.error?.('[publico] transcription failed:', e?.message ?? e);
-      return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'audio_failed', ...ident } };
+      return unheard(RESPOSTA_INDISPONIVEL, 'audio_failed');
     }
   }
 

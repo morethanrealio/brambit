@@ -19,6 +19,7 @@ import { EVENTS_PATH, eventsCsv, csvCell } from './public-support-events.mjs';
 import { normalizaIdioma, defaultLanguage } from '../../locale.mjs';
 import { TEST_CONTACTS_PATH, TEST_CONTACTS_MAX, normalizeTestContact } from './public-support-test-contacts.mjs';
 import { TEMPLATE_BODY_MAX } from './public-support-panel.mjs';
+import { HANDOFF_PATH } from './public-support-handoff.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuid = (v) => (UUID.test(String(v || '')) ? String(v) : null);
@@ -127,8 +128,9 @@ export function camposDaConfig(b = {}) {
 // testContacts (public-support-test-contacts.mjs) = who the metrics leave out, kept by the owner and area admins.
 // panel (public-support-panel.mjs) = the menu items and templates each assistant's panel shows; a route of
 // an item that is off answers 404, as for an assistant you cannot reach. null = every item on, no templates.
+// handoff (public-support-handoff.mjs) = a person takes a contact's conversation over from the assistant.
 export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available = async () => true,
-  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null }) {
+  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null, handoff = null }) {
   // Wraps each route: session, no cache, request limit and no-detail error.
   const rota = (metodo, caminho, tratar) => rotas.registrar(metodo, caminho, async (req, res, url, ctx) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -330,6 +332,25 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     if (b.bloqueado) avatar?.contactClosed(contatoId);
     await record(user, c, b.bloqueado ? 'contact_blocked' : 'contact_unblocked');
     return send(res, 200, { ok: true, bloqueado: b.bloqueado });
+  });
+
+  // A person takes the contact's conversation over from the assistant (held: true) or
+  // hands it back (public-support-handoff.mjs).
+  if (handoff) rota('POST', HANDOFF_PATH, async ({ req, res, user }) => {
+    const b = await readBody(req);
+    const c = await contatoDoPedido(user, b.contactId);
+    if (!c) return naoAchei(res);
+    if (!canEdit(c.role)) return forbidden(res);
+    if (typeof b.held !== 'boolean') return send(res, 400, { error: 'held_required' });
+    if (!b.held) {
+      if (await handoff.release(c.contatoId)) await record(user, c, 'conversation_released');
+      return send(res, 200, { ok: true, held: null });
+    }
+    const held = await handoff.take(c.contatoId, user);
+    if (!held) return send(res, 409, { error: 'contact_blocked' });
+    avatar?.contactClosed(c.contatoId);
+    await record(user, c, 'conversation_taken');
+    return send(res, 200, { ok: true, held });
   });
 
   rota('POST', '/api/publico/apagar', async ({ req, res, user }) => {

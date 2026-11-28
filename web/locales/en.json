@@ -1312,6 +1312,8 @@
     "activity_password_link": "Made a new password link for {email} ({area})",
     "activity_test_contacts_changed": "Changed the test contacts",
     "activity_template_used": "Used the panel tool {template}",
+    "activity_conversation_taken": "Took over a conversation from the assistant",
+    "activity_conversation_released": "Handed a conversation back to the assistant",
     "profile_filter": "Filter by profile",
     "profile_filter_all": "Everyone",
     "profile_download": "Download spreadsheet (CSV)",

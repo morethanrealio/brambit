@@ -23,6 +23,7 @@ import { clientAreaSchema, createClientAreaStore, registerClientAreaRoutes, pane
 import { activitySchema, createActivityStore } from './client-area-activity.mjs';
 import { createEventsStore, measureLinks, registerClickRoute } from './public-support-events.mjs';
 import { createTestContactsStore } from './public-support-test-contacts.mjs';
+import { createHandoffStore } from './public-support-handoff.mjs';
 import { panelSchema, createPanelStore } from './public-support-panel.mjs';
 
 export const PUBLIC_WEB_PATHS = new Set([...WEB_PATHS, ...PUBLIC_AVATAR_PATHS]);
@@ -114,7 +115,7 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
       send, fail, tooManyRequests, clientIp, available });
     registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available, prompts, defaultTexts: atendimento.defaultTexts, avatar: face || null, areas: clientAreas ? areas : null,
       metrics: createMetricsStore(pool, { S }), metricCards: atendimento.metricCards, metricHide: atendimento.metricHide, metricSegment: atendimento.metricSegment, contactProfiles: atendimento.contactProfiles,
-      contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel });
+      contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel, handoff: createHandoffStore(pool, { S }) });
     if (clientAreas) registerClientAreaRoutes({ rotas, areas, send, fail, tooManyRequests, publicBase, log, activity });
     accountScope?.register(panelScope(areas));
     registerClickRoute({ rotas, events, send, log });

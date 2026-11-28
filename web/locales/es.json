@@ -1312,6 +1312,8 @@
     "activity_password_link": "Generó un enlace de nueva contraseña para {email} ({area})",
     "activity_test_contacts_changed": "Cambió los contactos de prueba",
     "activity_template_used": "Usó la herramienta del panel {template}",
+    "activity_conversation_taken": "Asumió una conversación en lugar del asistente",
+    "activity_conversation_released": "Devolvió una conversación al asistente",
     "profile_filter": "Filtrar por perfil",
     "profile_filter_all": "Todos",
     "profile_download": "Descargar hoja de cálculo (CSV)",

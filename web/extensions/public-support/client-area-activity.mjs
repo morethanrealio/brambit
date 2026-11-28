@@ -14,7 +14,7 @@ export const ACTIVITY_ACTIONS = [
   'settings_changed', 'web_key_created', 'text_changed', 'text_restored',
   'area_created', 'assistant_added', 'assistant_removed', 'member_invited', 'member_removed', 'events_exported',
   'profiles_exported', 'theme_changed', 'panel_signed_in', 'password_link', 'test_contacts_changed',
-  'template_used',
+  'template_used', 'conversation_taken', 'conversation_released',
 ];
 
 // After clientAreaSchema: a line points to an area.
