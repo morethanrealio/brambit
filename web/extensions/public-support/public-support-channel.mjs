@@ -26,6 +26,9 @@ import { createEventsStore, measureLinks, registerClickRoute } from './public-su
 import { createTestContactsStore } from './public-support-test-contacts.mjs';
 import { createHandoffStore } from './public-support-handoff.mjs';
 import { panelSchema, createPanelStore } from './public-support-panel.mjs';
+import { waTemplatesSchema, createWaTemplates, readTemplate } from './wa-templates.mjs';
+import { waPanelApi, waPanelCatalog, withCoreTemplates } from './wa-panel.mjs';
+import { productI18n } from '../../i18n.mjs';
 
 export const PUBLIC_WEB_PATHS = new Set([...WEB_PATHS, ...PUBLIC_AVATAR_PATHS]);
 
@@ -33,7 +36,7 @@ const LIMPEZA_MS = 6 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Joins the initDb schema list.
-export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); };
+export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); };
 
 export const agentePublicoDoNumero = (valor = process.env.PUBLIC_SUPPORT_AGENT) => {
   const id = String(valor || '').trim();
@@ -77,7 +80,19 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   const prompts = createPromptStore(pool, { S });
   const areas = createClientAreaStore(pool, { S });
   const activity = createActivityStore(pool, { S, log });
-  const panel = createPanelStore(pool, { S, log, catalog: () => (typeof ganchos?.panelCatalog === 'function' ? ganchos.panelCatalog() : null) });
+  // The panel's WhatsApp item (wa-panel.mjs) is the core's own template, for the number's
+  // assistant; a plugin catalog that fails leaves it standing.
+  const waApi = waPanelApi({ templates: createWaTemplates(pool, { S, log }), readTemplate });
+  const panelCatalog = () => {
+    const i18n = productI18n();
+    const core = waPanelCatalog({ enabled: waEnabled, agentOfNumber: agenteDoNumero, api: waApi,
+      label: Object.fromEntries(i18n.languages.map((l) => [l, i18n.t('wa_campaigns.wa_panel_label', l)])) });
+    let raw = null;
+    try { raw = typeof ganchos?.panelCatalog === 'function' ? ganchos.panelCatalog() : null; }
+    catch (e) { log.error?.('[public-support] panel catalog failed:', e?.message ?? e); }
+    return withCoreTemplates(core, raw);
+  };
+  const panel = createPanelStore(pool, { S, log, catalog: panelCatalog });
   // A failed check counts as open. Logged once each time it turns support off.
   let warned = false;
   const available = async () => {
