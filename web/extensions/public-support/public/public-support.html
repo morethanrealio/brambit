@@ -1060,7 +1060,7 @@
     var top = el('div', 'top'), who = el('div', 'end', c.name || c.endereco);
     if (c.name) who.title = c.endereco;
     if (c.bloqueadoEm) who.appendChild(el('span', 'tag blq', t('blocked_tag')));
-    else if (c.held) who.appendChild(el('span', 'tag held', t('held_tag')));
+    else if (c.held) who.appendChild(el('span', 'tag', t('held_tag'))).classList.add('held');
     else if (c.paradoEm) who.appendChild(el('span', 'tag', t('stopped_tag')));
     top.appendChild(who); top.appendChild(el('div', 'when', quando(c.ultimaEm)));
     d.appendChild(top);
@@ -1106,7 +1106,8 @@
     c.held = held || undefined; drawHeld(); redrawContacts(c);
   }
   function bubble(m){
-    var b = el('div', 'bolha ' + (m.role === 'user' ? 'user' : m.by ? 'assistant person' : 'assistant'), m.content);
+    var b = el('div', 'bolha ' + (m.role === 'user' ? 'user' : 'assistant'), m.content);
+    if (m.role !== 'user' && m.by) b.classList.add('person');
     b.appendChild(el('span', 'hora', (m.by ? m.by + ' · ' : '') + quando(m.criadoEm)));
     return b;
   }
