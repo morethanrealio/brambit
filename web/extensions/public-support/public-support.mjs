@@ -651,6 +651,9 @@ export function retainedByTool(tools) {
 //    the plugin's own menu items and templates for the owner's screen, read once
 //    (readPanelCatalog in public-support-panel.mjs has the format). The installation's
 //    admin turns each one on per assistant; they start off.
+//   waListSources, waListRecipients, waListPhone: who a WhatsApp campaign may go to, from
+//    the plugin's own records, and how a number is written in its market (wa-lists.mjs
+//    has the format).
 //   A hook that fails or returns garbage is ignored: the turn proceeds as if there were no plugin.
 //
 // The turn returns {text, saidas?, motivo?, userId, agentId, contatoId}. With

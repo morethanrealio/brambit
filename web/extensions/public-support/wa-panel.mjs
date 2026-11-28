@@ -1,5 +1,6 @@
 // The panel's WhatsApp item (public-support-panel.mjs): message templates for the
-// installation's number (wa-templates.mjs). It is a panel template of the core's own,
+// installation's number (wa-templates.mjs) and the lists of who a campaign goes to
+// (wa-lists.mjs). It is a panel template of the core's own,
 // so it goes through the same gate as a plugin's (TEMPLATE_API_PATH in
 // public-support-owner.mjs): the installation's admin turns it on per assistant on
 // /admin/settings, every role reads, only the owner and area admins change, and each
@@ -14,9 +15,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const json = (body) => { try { const j = JSON.parse(body?.toString('utf8') || '{}'); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } };
 const bad = (error, extra = {}) => ({ status: 400, body: { error, ...extra } });
 
-// templates = createWaTemplates(); readTemplate from wa-templates.mjs.
+// templates = createWaTemplates(); readTemplate from wa-templates.mjs; lists =
+// createWaLists() and readList from wa-lists.mjs (without them, no list requests).
 // → api(ctx) as a panel template's (see TEMPLATE_API_PATH).
-export function waPanelApi({ templates, readTemplate }) {
+export function waPanelApi({ templates, readTemplate, lists = null, readList = null }) {
+  const who = (user) => ({ id: user?.id ?? null, name: user?.name || user?.email || null });
   const get = {
     // ready: false = the installation has no WhatsApp Business account set, so nothing can be created.
     templates: async ({ agentId }) => ({ body: { ready: templates.ready(), templates: await templates.list(agentId) } }),
@@ -26,7 +29,7 @@ export function waPanelApi({ templates, readTemplate }) {
       if (!templates.ready()) return { status: 409, body: { error: 'account_missing' } };
       const { template, error } = readTemplate(b);
       if (error) return bad(error);
-      const r = await templates.create(agentId, template, { id: user?.id ?? null, name: user?.name || user?.email || null });
+      const r = await templates.create(agentId, template, who(user));
       if (r.error) return { status: r.error === 'meta_refused' ? 422 : 409, body: r };
       return { body: { ok: true, template: r.template } };
     },
@@ -35,6 +38,26 @@ export function waPanelApi({ templates, readTemplate }) {
       return (await templates.remove(agentId, b.id)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
     },
   };
+  if (lists && readList) {
+    // The screen gets counts and a few masked numbers, never a whole number or a name.
+    get.lists = async ({ agentId }) => ({ body: { lists: await lists.list(agentId) } });
+    get['list-sources'] = async ({ agentId, language }) => ({ body: { sources: await lists.sources(agentId, language), localNumbers: lists.localNumbers() } });
+    get.list = async ({ agentId, query }) => {
+      const r = UUID.test(query.get('id') ?? '') ? await lists.get(agentId, query.get('id')) : null;
+      return r ? { body: r } : { status: 404, body: { error: 'not_found' } };
+    };
+    post['list-create'] = async ({ agentId, user, language }, b) => {
+      const { list, error } = readList(b);
+      if (error) return bad(error);
+      const r = await lists.create(agentId, list, who(user), language);
+      if (r.error) return { status: r.error === 'name_taken' || r.error === 'too_many' ? 409 : r.error === 'source_invalid' ? 400 : 422, body: r };
+      return { body: { ok: true, ...r } };
+    };
+    post['list-delete'] = async ({ agentId }, b) => {
+      if (!UUID.test(String(b.id ?? ''))) return bad('id_invalid');
+      return (await lists.remove(agentId, b.id)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
+    };
+  }
   return async (ctx) => {
     const op = ctx.query.get('op') ?? '';
     if (ctx.method === 'GET') return Object.hasOwn(get, op) ? get[op](ctx) : { status: 404, body: { error: 'not_found' } };

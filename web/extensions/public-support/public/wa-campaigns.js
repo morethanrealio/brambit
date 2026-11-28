@@ -1,5 +1,6 @@
 // The panel's WhatsApp item (extensions/public-support/wa-panel.mjs), drawn inside
-// /public-support as a panel template: message templates for the installation's number.
+// /public-support as a panel template: message templates for the installation's number
+// and the lists of who a campaign goes to, one tab each.
 // The page loads this script and calls mount(box, ctx); ctx.api({query, body}) talks to
 // the server side. Texts come from the page's wa_campaigns area (data-i18n-texts), all
 // keys starting with wa_. Everything is put on the page as text, never as HTML.
@@ -10,6 +11,8 @@
   var ERRORS = ['name_invalid', 'language_invalid', 'category_invalid', 'body_invalid', 'variables_invalid', 'examples_invalid', 'footer_invalid', 'button_invalid',
     'name_taken', 'too_many', 'account_missing'];
   var BODY_MAX = 1024, POLL_MS = 30000;
+  var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
+  var UPLOAD = 'upload';
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -48,7 +51,7 @@
     return body.replace(/\{\{\s*(\d+)\s*\}\}/g, function (whole, n) { return values[Number(n) - 1] || whole; });
   }
 
-  function mount(box, ctx) {
+  function mountTemplates(box, ctx) {
     var t = window.pageText, lang = document.documentElement.lang || undefined;
     var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
     var statusText = function (s) { return STATUSES.indexOf(s) >= 0 ? t('wa_status_' + s.toLowerCase()) : s; };
@@ -180,7 +183,7 @@
     // The list alone, so a status that changed shows without clearing a form being filled.
     function refresh() {
       if (!box.isConnected) { clearInterval(timer); return; }
-      if (box.classList.contains('off') || !state.templates.some(function (x) { return x.status === 'PENDING' || x.status === 'IN_APPEAL'; })) return;
+      if (box.offsetParent === null || !state.templates.some(function (x) { return x.status === 'PENDING' || x.status === 'IN_APPEAL'; })) return;
       ctx.api({ query: { op: 'templates' } }).then(function (j) { state.templates = j.templates || []; drawList(); }).catch(function () {});
     }
     function load() {
@@ -192,6 +195,160 @@
     list.appendChild(el('div', 'msg', t('wa_loading')));
     load().catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
     timer = setInterval(refresh, POLL_MS);
+  }
+
+  // A file's text. A spreadsheet program may save in the old Windows encoding: when the
+  // text does not read as UTF-8, it is read again as that.
+  function readFile(file) {
+    var as = function (encoding) {
+      return new Promise(function (ok, fail) {
+        var r = new FileReader();
+        r.onload = function () { ok(String(r.result)); }; r.onerror = function () { fail(r.error); };
+        r.readAsText(file, encoding);
+      });
+    };
+    return as('utf-8').then(function (text) { return text.indexOf('\uFFFD') >= 0 ? as('windows-1252') : text; });
+  }
+
+  function mountLists(box, ctx) {
+    var t = window.pageText, lang = document.documentElement.lang || undefined;
+    var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
+    var count = function (n) { return Number(n || 0).toLocaleString(lang); };
+    var errorText = function (e) {
+      var b = (e && e.body) || {};
+      return e && LIST_ERRORS.indexOf(e.code) >= 0 ? t('wa_list_error_' + e.code, { invalid: count(b.invalid), max: count(b.max) }) : t('wa_error_generic');
+    };
+    var sourceText = function (l) { return l.source === UPLOAD ? t('wa_list_source_upload') : (l.sourceLabel || l.source); };
+    var state = { lists: [], sources: [], localNumbers: false };
+
+    box.appendChild(el('h2', null, t('wa_lists_title')));
+    box.appendChild(el('p', 'nota', t('wa_lists_lead')));
+    var notice = el('div'), list = el('div'), formBox = el('div');
+    box.appendChild(notice); box.appendChild(list); box.appendChild(formBox);
+
+    function drawList() {
+      list.textContent = '';
+      if (!state.lists.length) { list.appendChild(el('p', 'vazio', t('wa_lists_none'))); return; }
+      var table = el('table', 'mtable'), head = el('tr'), body = el('tbody');
+      [t('wa_col_name'), t('wa_col_source'), t('wa_col_numbers'), t('wa_col_created'), ''].forEach(function (h) { head.appendChild(el('th', null, h)); });
+      state.lists.forEach(function (l) {
+        var tr = el('tr'), detail = el('tr', 'off'), cell = el('td'), loaded = false;
+        tr.appendChild(el('td', null, l.name));
+        tr.appendChild(el('td', null, sourceText(l)));
+        tr.appendChild(el('td', null, count(l.total)));
+        tr.appendChild(el('td', null, when(l.createdAt) + (l.createdBy ? ' · ' + l.createdBy : '')));
+        var acts = el('td');
+        acts.appendChild(button('btn ghost', t('wa_template_view'), function () {
+          detail.classList.toggle('off');
+          if (loaded) return;
+          loaded = true;
+          ctx.api({ query: { op: 'list', id: l.id } }).then(function (j) {
+            cell.appendChild(el('p', 'nota', t('wa_list_sample')));
+            var sample = el('p', null, (j.sample || []).join('  '));
+            sample.setAttribute('translate', 'no');
+            cell.appendChild(sample);
+          }).catch(function () { loaded = false; });
+        }));
+        if (ctx.canEdit) {
+          acts.appendChild(document.createTextNode(' '));
+          acts.appendChild(button('btn danger', t('wa_template_delete'), function () {
+            if (!window.confirm(t('wa_list_delete_confirm', { name: l.name }))) return;
+            ctx.api({ query: { op: 'list-delete' }, body: JSON.stringify({ id: l.id }) }).then(load).catch(function (e) { window.alert(errorText(e)); });
+          }));
+        }
+        tr.appendChild(acts);
+        cell.colSpan = 5;
+        cell.appendChild(el('p', 'nota', t('wa_list_counts', { total: count(l.total), invalid: count(l.invalid), repeated: count(l.repeated) })));
+        detail.appendChild(cell);
+        body.appendChild(tr); body.appendChild(detail);
+      });
+      var thead = el('thead'); thead.appendChild(head);
+      table.appendChild(thead); table.appendChild(body);
+      list.appendChild(table);
+    }
+
+    function drawForm() {
+      formBox.textContent = '';
+      if (!ctx.canEdit) return;
+      formBox.appendChild(el('h3', null, t('wa_list_new')));
+      var row = el('div', 'row'), a = el('div'), b = el('div');
+      row.appendChild(a); row.appendChild(b);
+      var name = field(a, t('wa_list_field_name'), input(80));
+      var source = field(b, t('wa_list_field_source'), select([UPLOAD].concat(state.sources.map(function (s) { return s.id; })), function (id) {
+        var s = state.sources.filter(function (x) { return x.id === id; })[0];
+        return s ? s.label : t('wa_list_source_upload');
+      }));
+      formBox.appendChild(row);
+      var pick = el('div'); formBox.appendChild(pick);
+      var file = null, boxes = [];
+      var drawSource = function () {
+        pick.textContent = ''; file = null; boxes = [];
+        var s = state.sources.filter(function (x) { return x.id === source.value; })[0];
+        if (!s) {
+          file = el('input'); file.type = 'file'; file.accept = '.csv,.txt,text/csv,text/plain';
+          field(pick, t('wa_list_field_file'), file);
+          pick.appendChild(el('p', 'nota', t('wa_list_file_help') + (state.localNumbers ? '' : ' ' + t('wa_list_file_help_code'))));
+          return;
+        }
+        pick.appendChild(el('label', null, t('wa_list_field_segments')));
+        s.segments.forEach(function (g) {
+          var l = el('label', 'check'), c = el('input');
+          c.type = 'checkbox'; c.value = g.id;
+          l.appendChild(c);
+          l.appendChild(document.createTextNode(g.count == null ? g.label : t('wa_list_segment_count', { label: g.label, count: count(g.count) })));
+          pick.appendChild(l); boxes.push(c);
+        });
+      };
+      source.addEventListener('change', drawSource);
+      var acts = el('div', 'acoes'), msg = el('div', 'msg');
+      var fail = function (text) { msg.className = 'msg err'; msg.textContent = text; send.disabled = false; };
+      var send = button('btn primary', t('wa_list_create'), function () {
+        var body = { name: name.value.trim(), source: source.value };
+        if (file && !(file.files && file.files[0])) return fail(t('wa_list_error_file_invalid'));
+        send.disabled = true; msg.className = 'msg'; msg.textContent = t('wa_list_creating');
+        (file ? readFile(file.files[0]).then(function (text) { body.text = text; })
+          : Promise.resolve().then(function () { body.segments = boxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); }))
+          .then(function () { return ctx.api({ query: { op: 'list-create' }, body: JSON.stringify(body) }); })
+          .then(function (j) {
+            return load().then(function () {
+              notice.appendChild(el('div', 'msg ok', t('wa_list_created', { total: count(j.list.total), invalid: count(j.list.invalid), repeated: count(j.list.repeated) })));
+            });
+          }).catch(function (e) { fail(errorText(e)); });
+      });
+      acts.appendChild(send);
+      formBox.appendChild(acts); formBox.appendChild(msg);
+      drawSource();
+    }
+
+    function load() {
+      return ctx.api({ query: { op: 'lists' } }).then(function (j) {
+        state.lists = j.lists || [];
+        notice.textContent = '';
+        drawList(); drawForm();
+      });
+    }
+    list.appendChild(el('div', 'msg', t('wa_loading')));
+    // The plugin's sources may take a moment (its own records): the form waits for them, the list does not.
+    ctx.api({ query: { op: 'list-sources' } }).then(function (j) { state.sources = j.sources || []; state.localNumbers = !!j.localNumbers; }).catch(function () {})
+      .then(load).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
+  }
+
+  // One tab per part; a part is drawn the first time its tab opens.
+  function mount(box, ctx) {
+    var t = window.pageText, tabs = el('div', 'acoes topo'), parts = [];
+    box.textContent = '';
+    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists]].forEach(function (x) {
+      var me = { view: el('div', 'off'), drawn: false };
+      me.open = function () {
+        parts.forEach(function (p) { p.view.classList.toggle('off', p !== me); p.button.className = p === me ? 'btn primary' : 'btn ghost'; });
+        if (!me.drawn) { me.drawn = true; x[1](me.view, ctx); }
+      };
+      me.button = button('btn ghost', t(x[0]), me.open);
+      parts.push(me); tabs.appendChild(me.button);
+    });
+    box.appendChild(tabs);
+    parts.forEach(function (p) { box.appendChild(p.view); });
+    parts[0].open();
   }
 
   window.publicSupportTemplates = window.publicSupportTemplates || {};

@@ -27,6 +27,7 @@ import { createTestContactsStore } from './public-support-test-contacts.mjs';
 import { createHandoffStore } from './public-support-handoff.mjs';
 import { panelSchema, createPanelStore } from './public-support-panel.mjs';
 import { waTemplatesSchema, createWaTemplates, readTemplate } from './wa-templates.mjs';
+import { waListsSchema, createWaLists, readList } from './wa-lists.mjs';
 import { waPanelApi, waPanelCatalog, withCoreTemplates } from './wa-panel.mjs';
 import { productI18n } from '../../i18n.mjs';
 
@@ -36,7 +37,7 @@ const LIMPEZA_MS = 6 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Joins the initDb schema list.
-export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); };
+export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); await pool.query(waListsSchema(S)); };
 
 export const agentePublicoDoNumero = (valor = process.env.PUBLIC_SUPPORT_AGENT) => {
   const id = String(valor || '').trim();
@@ -82,7 +83,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   const activity = createActivityStore(pool, { S, log });
   // The panel's WhatsApp item (wa-panel.mjs) is the core's own template, for the number's
   // assistant; a plugin catalog that fails leaves it standing.
-  const waApi = waPanelApi({ templates: createWaTemplates(pool, { S, log }), readTemplate });
+  const waApi = waPanelApi({ templates: createWaTemplates(pool, { S, log }), readTemplate, readList,
+    lists: createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, phone: ganchos?.waListPhone } }) });
   const panelCatalog = () => {
     const i18n = productI18n();
     const core = waPanelCatalog({ enabled: waEnabled, agentOfNumber: agenteDoNumero, api: waApi,
