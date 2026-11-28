@@ -1,6 +1,6 @@
 // The panel's WhatsApp item (extensions/public-support/wa-panel.mjs), drawn inside
-// /public-support as a panel template: message templates for the installation's number
-// and the lists of who a campaign goes to, one tab each.
+// /public-support as a panel template: message templates for the installation's number,
+// the lists of who a campaign goes to and the campaigns, one tab each.
 // The page loads this script and calls mount(box, ctx); ctx.api({query, body}) talks to
 // the server side. Texts come from the page's wa_campaigns area (data-i18n-texts), all
 // keys starting with wa_. Everything is put on the page as text, never as HTML.
@@ -13,6 +13,12 @@
   var BODY_MAX = 1024, POLL_MS = 30000;
   var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
   var UPLOAD = 'upload';
+  var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state'];
+  var CAMPAIGN_STATUSES = ['running', 'paused', 'done', 'cancelled'];
+  var PAUSE_REASONS = ['manual', 'refused', 'failures', 'uncertain', 'delivery_failures'];
+  var REPORT = ['queued', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped', 'simulated', 'unknown'];
+  var KINDS = ['first_name', 'text'];
+  var CAMPAIGN_POLL_MS = 5000, campaignsTimer = null;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -333,15 +339,228 @@
       .then(load).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
   }
 
-  // One tab per part; a part is drawn the first time its tab opens.
+  // Drawn again each time its tab opens: the templates and lists it offers may have changed.
+  function mountCampaigns(box, ctx) {
+    var t = window.pageText, lang = document.documentElement.lang || undefined;
+    var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
+    var count = function (n) { return Number(n || 0).toLocaleString(lang); };
+    var errorText = function (e) { return e && CAMPAIGN_ERRORS.indexOf(e.code) >= 0 ? t('wa_campaign_error_' + e.code) : t('wa_error_generic'); };
+    var active = function (c) { return c.status === 'running' || c.status === 'paused'; };
+    var state = { campaigns: [], live: false, templates: [], lists: [] }, open = {}, reports = {}, busy = false;
+
+    clearInterval(campaignsTimer);
+    box.textContent = '';
+    box.appendChild(el('h2', null, t('wa_campaigns_title')));
+    box.appendChild(el('p', 'nota', t('wa_campaigns_lead')));
+    var mode = el('div'), notice = el('div'), list = el('div'), formBox = el('div');
+    box.appendChild(mode); box.appendChild(notice); box.appendChild(list); box.appendChild(formBox);
+
+    function bubble(body, footer, values) {
+      var conv = el('div', 'conversa'), b = el('div', 'bolha assistant', render(body, values));
+      if (footer) b.appendChild(el('span', 'hora', footer));
+      conv.appendChild(b);
+      return conv;
+    }
+
+    function drawReport(cell, c) {
+      var r = reports[c.id];
+      cell.textContent = '';
+      if (c.status === 'paused' && PAUSE_REASONS.indexOf(c.pauseReason) >= 0) cell.appendChild(el('div', 'msg err', t('wa_campaign_paused_' + c.pauseReason, { detail: c.pauseDetail || '' }).trim()));
+      if (!r) { cell.appendChild(el('div', 'msg', t('wa_loading'))); return; }
+      var table = el('table', 'mtable'), body = el('tbody');
+      REPORT.forEach(function (k) {
+        if ((k === 'simulated' || k === 'unknown') && !r[k]) return;
+        var tr = el('tr');
+        tr.appendChild(el('td', null, t('wa_report_' + k)));
+        tr.appendChild(el('td', null, count(r[k]) + (k === 'skipped' && r.skipped
+          ? ' (' + t('wa_report_skipped_detail', { stopped: count(r.stopped + r.blocked), repeated: count(r.repeated), cancelled: count(r.cancelled) }) + ')' : '')));
+        body.appendChild(tr);
+      });
+      table.appendChild(body); cell.appendChild(table);
+      if (r.reasons && r.reasons.length) {
+        cell.appendChild(el('p', 'nota', t('wa_report_reasons')));
+        r.reasons.forEach(function (x) {
+          cell.appendChild(el('p', null, x.code == null ? t('wa_report_reason_unreadable', { count: count(x.count) }) : t('wa_report_reason', { count: count(x.count), title: x.title || '', code: x.code })));
+        });
+      }
+      cell.appendChild(el('p', 'nota', t('wa_report_message')));
+      cell.appendChild(bubble(c.body, null, c.variables.map(function (v) { return v.kind === 'first_name' ? '[' + v.value + ']' : v.value; })));
+    }
+
+    function act(op, c) {
+      return function () {
+        if (op === 'cancel' && !window.confirm(t('wa_campaign_cancel_confirm', { name: c.name }))) return;
+        ctx.api({ query: { op: 'campaign-' + op }, body: JSON.stringify({ id: c.id }) }).catch(function (e) { window.alert(errorText(e)); }).then(refresh);
+      };
+    }
+
+    function drawList() {
+      list.textContent = '';
+      if (!state.campaigns.length) { list.appendChild(el('p', 'vazio', t('wa_campaigns_none'))); return; }
+      var table = el('table', 'mtable'), head = el('tr'), body = el('tbody');
+      [t('wa_col_name'), t('wa_col_template'), t('wa_col_list'), t('wa_col_status'), t('wa_col_progress'), t('wa_col_created'), ''].forEach(function (h) { head.appendChild(el('th', null, h)); });
+      state.campaigns.forEach(function (c) {
+        var tr = el('tr'), detail = el('tr', open[c.id] ? null : 'off'), cell = el('td'), tpl = el('td', null, c.templateName);
+        tpl.setAttribute('translate', 'no');
+        tr.appendChild(el('td', null, c.name));
+        tr.appendChild(tpl);
+        tr.appendChild(el('td', null, c.listName));
+        var st = el('td');
+        st.appendChild(el('span', 'tag' + (c.status === 'paused' ? ' blq' : c.status === 'running' ? ' held' : ''), CAMPAIGN_STATUSES.indexOf(c.status) >= 0 ? t('wa_campaign_status_' + c.status) : c.status));
+        if (!c.live) { st.appendChild(document.createTextNode(' ')); st.appendChild(el('span', 'tag held', t('wa_campaign_test_tag'))); }
+        tr.appendChild(st);
+        tr.appendChild(el('td', null, t('wa_campaign_progress', { handled: count(c.handled), total: count(c.total) })));
+        tr.appendChild(el('td', null, when(c.createdAt) + (c.createdBy ? ' · ' + c.createdBy : '')));
+        var acts = el('td');
+        acts.appendChild(button('btn ghost', t('wa_template_view'), function () {
+          open[c.id] = !open[c.id];
+          detail.classList.toggle('off', !open[c.id]);
+          if (open[c.id]) report(c.id).then(function () { drawReport(cell, c); });
+        }));
+        if (ctx.canEdit && active(c)) {
+          acts.appendChild(document.createTextNode(' '));
+          acts.appendChild(c.status === 'running' ? button('btn ghost', t('wa_campaign_pause'), act('pause', c)) : button('btn primary', t('wa_campaign_resume'), act('resume', c)));
+          acts.appendChild(document.createTextNode(' '));
+          acts.appendChild(button('btn danger', t('wa_campaign_cancel'), act('cancel', c)));
+        }
+        tr.appendChild(acts);
+        cell.colSpan = 7;
+        if (open[c.id]) drawReport(cell, c);
+        detail.appendChild(cell);
+        body.appendChild(tr); body.appendChild(detail);
+      });
+      var thead = el('thead'); thead.appendChild(head);
+      table.appendChild(thead); table.appendChild(body);
+      list.appendChild(table);
+    }
+
+    function drawForm() {
+      formBox.textContent = '';
+      if (!ctx.canEdit) return;
+      formBox.appendChild(el('h3', null, t('wa_campaign_new')));
+      if (state.campaigns.some(active)) { formBox.appendChild(el('p', 'vazio', t('wa_campaign_one_at_a_time'))); return; }
+      var approved = state.templates.filter(function (x) { return x.status === 'APPROVED'; });
+      if (!approved.length || !state.lists.length) { formBox.appendChild(el('p', 'vazio', t('wa_campaign_needs'))); return; }
+      var row = el('div', 'row'), a = el('div'), b = el('div'), c = el('div');
+      row.appendChild(a); row.appendChild(b); row.appendChild(c);
+      var name = field(a, t('wa_campaign_field_name'), input(80));
+      var template = field(b, t('wa_campaign_field_template'), select(approved.map(function (x) { return x.id; }), function (id) {
+        var x = approved.filter(function (y) { return y.id === id; })[0];
+        return x.name + ' · ' + x.language;
+      }));
+      template.setAttribute('translate', 'no');
+      var chosenList = field(c, t('wa_campaign_field_list'), select(state.lists.map(function (x) { return x.id; }), function (id) {
+        var x = state.lists.filter(function (y) { return y.id === id; })[0];
+        return t('wa_list_segment_count', { label: x.name, count: count(x.total) });
+      }));
+      formBox.appendChild(row);
+      var vars = el('div'), acts = el('div', 'acoes'), msg = el('div', 'msg'), review = el('div'), pairs = [];
+      formBox.appendChild(vars);
+      var clear = function () { review.textContent = ''; msg.className = 'msg'; msg.textContent = ''; };
+      var chosen = function () { return approved.filter(function (x) { return x.id === template.value; })[0]; };
+      var drawVariables = function () {
+        vars.textContent = ''; pairs = [];
+        variablesOf(chosen().body).sort(function (x, y) { return x - y; }).forEach(function (n) {
+          var r = el('div', 'row'), k = el('div'), v = el('div');
+          r.appendChild(k); r.appendChild(v);
+          var kind = field(k, t('wa_campaign_variable', { n: n }), select(KINDS, function (x) { return t('wa_campaign_kind_' + x); }));
+          var label = el('label'), value = input(200);
+          var relabel = function () { label.textContent = t('wa_campaign_value_' + kind.value); label.appendChild(value); };
+          kind.value = n === 1 ? 'first_name' : 'text';
+          relabel(); v.appendChild(label);
+          kind.addEventListener('change', function () { relabel(); clear(); });
+          value.addEventListener('input', clear);
+          vars.appendChild(r);
+          pairs.push({ kind: kind, value: value });
+        });
+        clear();
+      };
+      template.addEventListener('change', drawVariables);
+      [name, chosenList].forEach(function (i) { i.addEventListener('input', clear); });
+      var read = function () {
+        return { name: name.value.trim(), templateId: template.value, listId: chosenList.value,
+          variables: pairs.map(function (p) { return { kind: p.kind.value, value: p.value.value.trim() }; }) };
+      };
+      var fail = function (text) { msg.className = 'msg err'; msg.textContent = text; };
+      acts.appendChild(button('btn primary', t('wa_campaign_review'), function () {
+        var f = read();
+        clear();
+        if (!f.name) return fail(t('wa_campaign_error_name_invalid'));
+        if (f.variables.some(function (v) { return !v.value; })) return fail(t('wa_campaign_error_variables_invalid'));
+        ctx.api({ query: { op: 'campaign-preview', template: f.templateId, list: f.listId } }).then(function (p) { drawReview(f, p); }).catch(function (e) { fail(errorText(e)); });
+      }));
+      // What will happen, in numbers, and the message as someone without a name in the list reads it.
+      var drawReview = function (f, p) {
+        var total = p.list.total;
+        review.textContent = '';
+        review.appendChild(el('h3', null, t('wa_review_title')));
+        review.appendChild(el('p', null, t('wa_review_total', { total: count(total), list: p.list.name })));
+        if (p.stopped) review.appendChild(el('p', null, t('wa_review_stopped', { stopped: count(p.stopped) })));
+        if (f.variables.some(function (v) { return v.kind === 'first_name'; })) review.appendChild(el('p', null, t('wa_review_named', { named: count(p.named), total: count(total) })));
+        review.appendChild(el('div', 'warn', p.live ? t('wa_review_live', { count: count(total - p.stopped) }) : t('wa_review_test', { test: count(p.test), rest: count(total - p.test) })));
+        review.appendChild(el('p', 'nota', t('wa_review_example')));
+        review.appendChild(bubble(p.template.body, p.template.footer, f.variables.map(function (v) { return v.value; })));
+        var go = el('div', 'acoes'), start = button('btn primary', t('wa_campaign_start'), function () {
+          if (!window.confirm(t('wa_campaign_start_confirm', { name: f.name, total: count(total) }))) return;
+          start.disabled = true; msg.className = 'msg'; msg.textContent = t('wa_campaign_starting');
+          ctx.api({ query: { op: 'campaign-create' }, body: JSON.stringify(f) }).then(function (j) {
+            open[j.campaign.id] = true;
+            return load().then(function () { notice.appendChild(el('div', 'msg ok', t('wa_campaign_started'))); });
+          }).catch(function (e) { start.disabled = false; fail(errorText(e)); });
+        });
+        go.appendChild(start); review.appendChild(go);
+      };
+      formBox.appendChild(acts); formBox.appendChild(review); formBox.appendChild(msg);
+      drawVariables();
+    }
+
+    function report(id) {
+      return ctx.api({ query: { op: 'campaign', id: id } }).then(function (j) { reports[id] = j.report; }).catch(function () {});
+    }
+    // The campaigns and the reports that are open, then the list in one go.
+    function campaigns() {
+      return ctx.api({ query: { op: 'campaigns' } }).then(function (j) {
+        var was = state.campaigns.some(active);
+        state.campaigns = j.campaigns || []; state.live = !!j.live;
+        return Promise.all(state.campaigns.filter(function (c) { return open[c.id]; }).map(function (c) { return report(c.id); })).then(function () { return was; });
+      });
+    }
+    // The list alone, unless a campaign started or ended: then the form changes too.
+    function refresh() {
+      if (busy) return Promise.resolve();
+      busy = true;
+      return campaigns().then(function (was) {
+        drawList();
+        if (was !== state.campaigns.some(active)) drawForm();
+      }).catch(function () {}).then(function () { busy = false; });
+    }
+    function load() {
+      return campaigns().then(function () {
+        notice.textContent = ''; mode.textContent = '';
+        if (!state.live) mode.appendChild(el('div', 'warn', t('wa_campaigns_test_mode')));
+        drawList(); drawForm();
+      });
+    }
+    list.appendChild(el('div', 'msg', t('wa_loading')));
+    Promise.all([ctx.api({ query: { op: 'templates' } }), ctx.api({ query: { op: 'lists' } })]).then(function (j) {
+      state.templates = j[0].templates || []; state.lists = j[1].lists || [];
+      return load();
+    }).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
+    campaignsTimer = setInterval(function () {
+      if (!box.isConnected) { clearInterval(campaignsTimer); return; }
+      if (box.offsetParent !== null && state.campaigns.some(function (c) { return c.status === 'running'; })) refresh();
+    }, CAMPAIGN_POLL_MS);
+  }
+
+  // One tab per part; a part is drawn the first time its tab opens (again = each time).
   function mount(box, ctx) {
     var t = window.pageText, tabs = el('div', 'acoes topo'), parts = [];
     box.textContent = '';
-    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists]].forEach(function (x) {
+    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists], ['wa_tab_campaigns', mountCampaigns, true]].forEach(function (x) {
       var me = { view: el('div', 'off'), drawn: false };
       me.open = function () {
         parts.forEach(function (p) { p.view.classList.toggle('off', p !== me); p.button.className = p === me ? 'btn primary' : 'btn ghost'; });
-        if (!me.drawn) { me.drawn = true; x[1](me.view, ctx); }
+        if (!me.drawn || x[2]) { me.drawn = true; x[1](me.view, ctx); }
       };
       me.button = button('btn ghost', t(x[0]), me.open);
       parts.push(me); tabs.appendChild(me.button);

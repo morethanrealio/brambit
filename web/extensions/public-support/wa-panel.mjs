@@ -1,6 +1,6 @@
 // The panel's WhatsApp item (public-support-panel.mjs): message templates for the
-// installation's number (wa-templates.mjs) and the lists of who a campaign goes to
-// (wa-lists.mjs). It is a panel template of the core's own,
+// installation's number (wa-templates.mjs), the lists of who a campaign goes to
+// (wa-lists.mjs) and the campaigns (wa-campaigns.mjs). It is a panel template of the core's own,
 // so it goes through the same gate as a plugin's (TEMPLATE_API_PATH in
 // public-support-owner.mjs): the installation's admin turns it on per assistant on
 // /admin/settings, every role reads, only the owner and area admins change, and each
@@ -16,9 +16,10 @@ const json = (body) => { try { const j = JSON.parse(body?.toString('utf8') || '{
 const bad = (error, extra = {}) => ({ status: 400, body: { error, ...extra } });
 
 // templates = createWaTemplates(); readTemplate from wa-templates.mjs; lists =
-// createWaLists() and readList from wa-lists.mjs (without them, no list requests).
+// createWaLists() and readList from wa-lists.mjs (without them, no list requests);
+// campaigns = createWaCampaigns() and readCampaign from wa-campaigns.mjs (the same).
 // → api(ctx) as a panel template's (see TEMPLATE_API_PATH).
-export function waPanelApi({ templates, readTemplate, lists = null, readList = null }) {
+export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null }) {
   const who = (user) => ({ id: user?.id ?? null, name: user?.name || user?.email || null });
   const get = {
     // ready: false = the installation has no WhatsApp Business account set, so nothing can be created.
@@ -57,6 +58,34 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       if (!UUID.test(String(b.id ?? ''))) return bad('id_invalid');
       return (await lists.remove(agentId, b.id)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
     };
+  }
+  if (campaigns && readCampaign) {
+    const uuid = (v) => (UUID.test(String(v ?? '')) ? String(v) : null);
+    const missing = { status: 404, body: { error: 'not_found' } };
+    // live: false = campaigns here reach only the assistant's test contacts.
+    get.campaigns = async ({ agentId }) => ({ body: { campaigns: await campaigns.list(agentId), live: campaigns.live() } });
+    get.campaign = async ({ agentId, query }) => {
+      const r = uuid(query.get('id')) ? await campaigns.get(agentId, query.get('id')) : null;
+      return r ? { body: r } : missing;
+    };
+    get['campaign-preview'] = async ({ agentId, query }) => {
+      if (!uuid(query.get('template')) || !uuid(query.get('list'))) return bad('bad_request');
+      const r = await campaigns.preview(agentId, query.get('template'), query.get('list'));
+      return r.error ? { status: 409, body: r } : { body: r };
+    };
+    post['campaign-create'] = async ({ agentId, user }, b) => {
+      const { campaign, error } = readCampaign(b);
+      if (error) return bad(error);
+      const r = await campaigns.create(agentId, campaign, who(user));
+      return r.error ? { status: 409, body: r } : { body: { ok: true, ...r } };
+    };
+    for (const act of ['pause', 'resume', 'cancel']) {
+      post[`campaign-${act}`] = async ({ agentId }, b) => {
+        if (!uuid(b.id)) return bad('id_invalid');
+        if (await campaigns[act](agentId, b.id)) return { body: { ok: true } };
+        return (await campaigns.get(agentId, b.id)) ? { status: 409, body: { error: 'campaign_state' } } : missing;
+      };
+    }
   }
   return async (ctx) => {
     const op = ctx.query.get('op') ?? '';

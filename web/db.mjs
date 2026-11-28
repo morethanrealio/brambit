@@ -1,7 +1,7 @@
 import { createInboundDecisionResponder } from './inbound-decision.mjs';
 import { createChecklistStore } from './checklists.mjs';
 import { createEmpresaStore } from './company.mjs';
-import { createWaInbox } from './whatsapp-inbox.mjs';import { ownerFeaturesOn } from './profiles.mjs';
+import { createWaInbox } from './whatsapp-inbox.mjs';import { ownerFeaturesOn } from './profiles.mjs';import { waPhoneVariants } from './wa-phone.mjs';
 import { createEmailQueue } from './email-queue.mjs';
 import { createGoogleAccountRemoval } from './google-account-removal.mjs';
 import { createPublicSnapshots } from './public-snapshot.mjs';
@@ -5613,17 +5613,7 @@ export async function migrateConnectorSecrets() {
 
 // ── WhatsApp channel (phone -> user + active agent) ──
 // Phone always in digits (E.164 without '+'), same as the `from` Meta sends.
-// BR: Meta (Cloud API) sometimes sends 'from' WITHOUT the 9th digit of the cell phone.
-// Generates the variants (with/without the 9) to match what the user registered.
-function waPhoneVariants(phone) {
-  const p = String(phone || '');
-  const out = new Set([p]);
-  if (p.startsWith('55')) {
-    if (p.length === 13) out.add(p.slice(0, 4) + p.slice(5));        // remove o 9
-    else if (p.length === 12) out.add(p.slice(0, 4) + '9' + p.slice(4)); // insere o 9
-  }
-  return [...out];
-}
+// A number is matched in every way it may be written (wa-phone.mjs).
 
 export async function getWhatsAppLink(phone) { if (!ownerFeaturesOn) return null; // public-support: every number is the public's (profiles.mjs)
   const cands = waPhoneVariants(phone);

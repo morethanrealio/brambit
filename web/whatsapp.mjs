@@ -66,9 +66,12 @@ async function graph(path, body) {
     body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  // code = Meta's error code, when it gave one: a campaign reads it to tell a refusal of
+  // one number from a refusal of the account or the template (wa-campaigns.mjs).
   if (!r.ok) throw Object.assign(new Error(`wa ${path}: ${graphErr(j, r.status)}`), {
     definitive: r.status >= 400 && r.status < 500 && r.status !== 429,
     status: r.status,
+    code: Number.isInteger(j?.error?.code) ? j.error.code : null,
   });
   return j;
 }
@@ -225,16 +228,17 @@ function normTemplateParam(v) {
 // - engajamento (MARKETING): 2 variables ({{1}}=first name, {{2}}=content).
 //   UNSOLICITED proactive sends (reactivation / feature announcement).
 // For multi-variable templates pass `params` (array, in order {{1}}, {{2}}, …);
-// without it, falls back to the single `bodyText` ({{1}}).
+// without it, falls back to the single `bodyText` ({{1}}). A template whose body has
+// no variable takes bodyText = null and params = [].
 export async function sendWhatsAppTemplate(to, bodyText, { name = marca().templatesWhatsApp.notificacao, lang = 'pt_BR', params = null, opaque = null } = {}) {
-  const list = Array.isArray(params) && params.length ? params : [bodyText];
+  const list = Array.isArray(params) && (params.length || bodyText == null) ? params : [bodyText];
   const parameters = list.map((p) => ({ type: 'text', text: normTemplateParam(p) }));
   return graph(`${PHONE_ID()}/messages`, {
     messaging_product: 'whatsapp', to, type: 'template',
     ...(opaque ? { biz_opaque_callback_data: opaque } : {}),
     template: {
       name, language: { code: lang },
-      components: [{ type: 'body', parameters }],
+      ...(parameters.length ? { components: [{ type: 'body', parameters }] } : {}),
     },
   });
 }

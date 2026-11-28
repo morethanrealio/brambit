@@ -10,7 +10,7 @@
 import { defaultTimezone } from '../../locale.mjs';
 import { randomUUID } from 'node:crypto';
 import { sttEnabled, audioForUse, transcribeAudio } from '../../media.mjs';
-import { waEnabled, sendWhatsAppPublicReply, WA_WINDOW_MS } from '../../whatsapp.mjs';
+import { waEnabled, sendWhatsAppPublicReply, sendWhatsAppTemplate, WA_WINDOW_MS } from '../../whatsapp.mjs';
 import { markVoiceInput } from '../../voice-input.mjs';
 import { createPublicoStore, createAtendimentoPublico, esquemaPublico, RESPOSTA_INDISPONIVEL } from './public-support.mjs';
 import { registrarRotasDoDono } from './public-support-owner.mjs';
@@ -28,6 +28,7 @@ import { createHandoffStore } from './public-support-handoff.mjs';
 import { panelSchema, createPanelStore } from './public-support-panel.mjs';
 import { waTemplatesSchema, createWaTemplates, readTemplate } from './wa-templates.mjs';
 import { waListsSchema, createWaLists, readList } from './wa-lists.mjs';
+import { waCampaignsSchema, createWaCampaigns, readCampaign, CAMPAIGN_TICK_MS } from './wa-campaigns.mjs';
 import { waPanelApi, waPanelCatalog, withCoreTemplates } from './wa-panel.mjs';
 import { productI18n } from '../../i18n.mjs';
 
@@ -37,7 +38,7 @@ const LIMPEZA_MS = 6 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Joins the initDb schema list.
-export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); await pool.query(waListsSchema(S)); };
+export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); await pool.query(waListsSchema(S)); await pool.query(waCampaignsSchema(S)); };
 
 export const agentePublicoDoNumero = (valor = process.env.PUBLIC_SUPPORT_AGENT) => {
   const id = String(valor || '').trim();
@@ -57,6 +58,7 @@ const agoraPorExtenso = () => new Date().toLocaleString('pt-BR', {
 // assistant's request (imagesOnRequest; else motivo 'photo_not_requested').
 // Retention (deleting what's past retencao_dias) runs on its own every
 // limpezaMs, the first one a minute after boot; limpezaMs=0 turns it off.
+// The campaigns' worker (wa-campaigns.mjs) takes a round every campaignTickMs; 0 turns it off.
 // With routes (+ send/fail/tooManyRequests/clientIp from the server), registers the owner's view
 // (public-support-owner.mjs), the public web channel (public-web.mjs), the
 // admin's installation text and panel menu (public-support-admin.mjs) and the owner's client areas
@@ -73,7 +75,7 @@ const agoraPorExtenso = () => new Date().toLocaleString('pt-BR', {
 // the screen is the owner's alone; a panel account an area invited stays held to
 // it (account-scope.mjs) but reaches no assistant.
 export const clientAreasOn = (value = process.env.BRAMBIT_CLIENT_AREAS) => String(value ?? '').trim().toLowerCase() === 'on';
-export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages, creditStatus, ferramentas, ganchos = null, agenteDoNumero = () => agentePublicoDoNumero(), log = console, limpezaMs = LIMPEZA_MS,
+export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages, creditStatus, ferramentas, ganchos = null, agenteDoNumero = () => agentePublicoDoNumero(), log = console, limpezaMs = LIMPEZA_MS, campaignTickMs = CAMPAIGN_TICK_MS,
   rotas, send, fail, tooManyRequests, clientIp, signupOpen = null, enabled = publicSupportOn, avatar = null, accountScope = null, publicBase = () => '', clientAreas = clientAreasOn(), publicOnly = !ownerFeaturesOn }) {
   const store = createPublicoStore(pool, { S });
   const events = createEventsStore(pool, { S, log });
@@ -83,8 +85,12 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   const activity = createActivityStore(pool, { S, log });
   // The panel's WhatsApp item (wa-panel.mjs) is the core's own template, for the number's
   // assistant; a plugin catalog that fails leaves it standing.
-  const waApi = waPanelApi({ templates: createWaTemplates(pool, { S, log }), readTemplate, readList,
-    lists: createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, phone: ganchos?.waListPhone } }) });
+  const waTemplates = createWaTemplates(pool, { S, log });
+  const waLists = createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, phone: ganchos?.waListPhone } });
+  const waCampaigns = createWaCampaigns(pool, { S, log, templates: waTemplates, lists: waLists, enabled: waEnabled, agentOfNumber: agenteDoNumero,
+    send: (to, template) => sendWhatsAppTemplate(to, null, template) });
+  if (campaignTickMs > 0) setInterval(waCampaigns.tick, campaignTickMs).unref?.();
+  const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, campaigns: waCampaigns, readCampaign });
   const panelCatalog = () => {
     const i18n = productI18n();
     const core = waPanelCatalog({ enabled: waEnabled, agentOfNumber: agenteDoNumero, api: waApi,
@@ -125,7 +131,7 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   } : null;
   const atendimento = createAtendimentoPublico({
     store, makeProvider, ferramentas, ganchos, prompts, events, linkBase: publicBase, log, agora: agoraPorExtenso,
-    saldo: creditStatus, listen, markVoice: markVoiceInput,
+    saldo: creditStatus, listen, markVoice: markVoiceInput, campaignNote: ({ agentId, endereco }) => waCampaigns.note(agentId, endereco),
     recordUsage: (usages, { userId, agentId }) => recordUsages(usages, { userId, agentId, threadId: null, turnId: randomUUID(), kind: 'publico' }),
   });
   if (rotas) {

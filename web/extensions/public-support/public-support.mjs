@@ -664,7 +664,7 @@ export function retainedByTool(tools) {
 // stopped contact (silence, nothing recorded) → contact's hourly limit (1 warning
 // per hour, then silence) → assistant's hourly limit, all contacts together →
 // owner's balance → assistant's daily cap.
-export function createAtendimentoPublico({ store, makeProvider, recordUsage, saldo, ferramentas, agora = () => '', gastoDoDia = (id) => store.gastoDoDia(id), runAgent = runAgentPadrao, ganchos = null, prompts = null, events = null, linkBase = () => '', listen = null, markVoice = (t) => t, log = console }) {
+export function createAtendimentoPublico({ store, makeProvider, recordUsage, saldo, ferramentas, agora = () => '', gastoDoDia = (id) => store.gastoDoDia(id), runAgent = runAgentPadrao, ganchos = null, prompts = null, events = null, linkBase = () => '', listen = null, markVoice = (t) => t, campaignNote = null, log = console }) {
   const noEvents = { count: async () => ({ times: 0, people: 0 }), funnel: async (steps) => steps.map(() => 0), top: async () => ({ rows: [], refs: 0 }) };
   const trackFor = (agentId, contactId) => async (kind, ref) => (events ? events.record({ agentId, contactId, kind, ref }) : false);
   const NO_EDITS = { installation: '', written: '', spoken: '' };
@@ -890,8 +890,11 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
         return { text: out === prontas ? text : textoDasSaidas(out), saidas: out, motivo: 'roteiro', ...ident };
       }
       const tools = registro(agente, contato, msg);
+      // A campaign this number got lately is not in the history: the assistant is told of it (wa-campaigns.mjs).
+      const campaign = canal === 'whatsapp' && campaignNote
+        ? await Promise.resolve().then(() => campaignNote({ agentId: agente.agent_id, endereco })).catch((e) => { log.error?.('[publico] campaign note failed:', e?.message ?? e); return null; }) : null;
       const system = promptPublico({ nome: agente.nome, base: typeof antes?.instrucoes === 'string' ? antes.instrucoes : texts.written, instrucoes: agente.instrucoes,
-        canal, instrucoesExtras: [...(ferramentas?.instrucoes(new Set(tools.map.keys())) || []), ...(person ? [PERSON_INSTRUCTION] : [])], installationPrompt: edited.installation });
+        canal, instrucoesExtras: [...(ferramentas?.instrucoes(new Set(tools.map.keys())) || []), ...(person ? [PERSON_INSTRUCTION] : []), ...(campaign ? [campaign] : [])], installationPrompt: edited.installation });
       let text = '', termination = 'error', modelCalls = 0;
       const toolResults = [];
       const onEvent = (e) => { if (e?.type === 'tool_result') toolResults.push(e); };

@@ -46,8 +46,16 @@ export async function markIfTest(q, S, contactId, value) {
     WHERE c.id = $1 AND p.agent_id = c.agent_id AND NOT c.is_test AND $2 = ANY(p.test_hashes)`, [contactId, testHash(entry)]);
 }
 
+const read = (v) => { try { const l = JSON.parse(decMaybe(v) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+
+// The phone numbers on the assistant's list, as digits (a campaign that is not live
+// goes only to them, wa-campaigns.mjs). q = the pool or a transaction's client.
+export async function testPhones(q, S, agentId) {
+  const { rows: [r] } = await q.query(`SELECT test_contacts FROM ${S}.public_agents WHERE agent_id = $1`, [agentId]);
+  return read(r?.test_contacts).filter((e) => typeof e === 'string' && /^\d{8,15}$/.test(e));
+}
+
 export function createTestContactsStore(pool, { S = 'mtr_harness' } = {}) {
-  const read = (v) => { try { const l = JSON.parse(decMaybe(v) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
   return {
     // The assistant's list, or null when it is not ownerId's (or has no public settings yet).
     async list(agentId, ownerId) {
