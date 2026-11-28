@@ -91,6 +91,7 @@ export const waCampaignsSchema = (S) => `
    PRIMARY KEY (campaign_id, phone_key));
  CREATE INDEX IF NOT EXISTS public_wa_campaign_messages_queue_idx ON ${S}.public_wa_campaign_messages(campaign_id, position) WHERE status = 'queued';
  CREATE INDEX IF NOT EXISTS public_wa_campaign_messages_phone_idx ON ${S}.public_wa_campaign_messages(phone_key) WHERE status = 'sent';
+ CREATE INDEX IF NOT EXISTS public_wa_campaign_messages_sending_idx ON ${S}.public_wa_campaign_messages(claimed_at) WHERE status = 'sending';
  CREATE INDEX IF NOT EXISTS public_wa_campaign_messages_wa_idx ON ${S}.public_wa_campaign_messages(wa_key) WHERE wa_key IS NOT NULL;
 `;
 
