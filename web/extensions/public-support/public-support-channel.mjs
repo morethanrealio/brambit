@@ -146,7 +146,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
     registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available, prompts, defaultTexts: atendimento.defaultTexts, avatar: face || null, areas: clientAreas ? areas : null,
       metrics: createMetricsStore(pool, { S }), metricCards: atendimento.metricCards, metricHide: atendimento.metricHide, metricSegment: atendimento.metricSegment, contactProfiles: atendimento.contactProfiles,
       contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel, handoff: createHandoffStore(pool, { S }),
-      whatsappReply: { enabled: waEnabled, windowMs: WA_WINDOW_MS, send: sendWhatsAppPublicReply, number: (phoneId, agentId) => waNumbers.sender(phoneId, agentId) } });
+      whatsappReply: { enabled: waEnabled, windowMs: WA_WINDOW_MS, send: sendWhatsAppPublicReply, number: (phoneId, agentId) => waNumbers.sender(phoneId, agentId) },
+      numbers: (agentId) => waNumbers.list(agentId) });
     if (clientAreas) registerClientAreaRoutes({ rotas, areas, send, fail, tooManyRequests, publicBase, log, activity });
     accountScope?.register(panelScope(areas));
     registerClickRoute({ rotas, events, send, log });

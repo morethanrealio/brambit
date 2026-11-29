@@ -313,11 +313,14 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     // period {from, to} (YYYY-MM-DD, fuso): only the contacts with messages in it, ordered by
     // their last one in it; mensagens and ultimaEm count only that period.
     // segment (public-support-events.mjs inSegment): only some contacts.
-    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null } = {}) {
+    // waNumber: only the WhatsApp contacts who last wrote to that registered number
+    // (wa-numbers.mjs), or, with null, to the installation's; undefined = every contact.
+    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null, waNumber } = {}) {
       const inPeriod = period ? `AND m.criado_em >= ($6::date::timestamp AT TIME ZONE $8) AND m.criado_em < (($7::date + 1)::timestamp AT TIME ZONE $8)` : '';
       const [some, sp] = segment ? inSegment(S, segment, period ? 9 : 6, 'c.id') : ['true', []];
+      const onNumber = waNumber === undefined ? '' : `AND c.canal = 'whatsapp' AND c.wa_number ${waNumber ? `= $${(period ? 9 : 6) + sp.length}` : 'IS NULL'}`;
       const { rows } = await pool.query(
-        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em,
+        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em, c.wa_number,
                 CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
                 (SELECT count(*)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) AS mensagens,
                 (SELECT coalesce(max(m.conversation), 0)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id) AS conversations,
@@ -326,11 +329,12 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
            ${period ? `JOIN LATERAL (SELECT max(m.criado_em) AS ultima FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) p ON p.ultima IS NOT NULL` : ''}
            LEFT JOIN LATERAL (SELECT m.role, m.sent_by_name, left(m.content, $5) AS content FROM ${S}.public_messages m
                                WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) last ON true
-          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some}
+          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some} ${onNumber}
           ORDER BY ultima_em DESC LIMIT $4`, [agentId, userId, antes, Math.min(Math.max(1, limite | 0), CONTATOS_POR_PAGINA), LAST_MESSAGE_MAX * 2,
-          ...(period ? [period.from, period.to, fuso] : []), ...sp]);
+          ...(period ? [period.from, period.to, fuso] : []), ...sp, ...(waNumber ? [waNumber] : [])]);
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
+        ...(r.wa_number ? { waNumber: r.wa_number } : {}),
         ...(r.held_at ? { held: { at: r.held_at, byId: r.held_by, by: r.held_by_name } } : {}),
         ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content), ...(r.last_by ? { by: r.last_by } : {}) } } : {}) }));
     },
@@ -641,14 +645,15 @@ export function retainedByTool(tools) {
 //   metricHide({agentId}) → names from METRIC_HIDEABLE: the volume boxes this assistant's
 //    dashboard leaves out (e.g. 'messages' when the client is not charged by them);
 //    unknown names are ignored. Slower than METRIC_CARDS_WAIT_MS = nothing hidden this time.
-//   contactProfiles({agentId, language, contacts: [{id, notes}]}) → {[contactId]: [{label, value}]}:
+//   contactProfiles({agentId, language, contacts: [{id, notes, channel, address}]}) → {[contactId]: [{label, value}]}:
 //    what the owner's screen shows about each person (kind of customer, skin
-//    type...), built from that contact's notes. The plugin decides which notes are
-//    profile and how they read, so its technical notes stay hidden. value is short
+//    type...), built from that contact's notes and, for what the plugin keeps by
+//    phone (a customer record), from the channel and the address on it. The plugin
+//    decides which notes are profile and how they read, so its technical notes stay hidden. value is short
 //    text, a number or a list of up to PROFILE_LIST_MAX short texts (the owner can
 //    filter by any one of them); up to PROFILE_FIELDS_MAX fields per contact; slower than
 //    METRIC_CARDS_WAIT_MS = no profile this time.
-//   contactNames({agentId, contacts: [{id, notes}]}) → {[contactId]: text}: the name the
+//   contactNames({agentId, contacts: [{id, notes, channel, address}]}) → {[contactId]: text}: the name the
 //    owner's screen shows for a person the plugin knows (an email they gave, a name), in
 //    place of the channel address; up to CONTACT_NAME_MAX characters. The owner can list
 //    only the named ones. Slower than METRIC_CARDS_WAIT_MS = no names this time.

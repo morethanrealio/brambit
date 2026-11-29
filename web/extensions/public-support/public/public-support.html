@@ -358,6 +358,7 @@
         <div class="inline">
           <select id="pfField"></select>
           <select id="pfValue" class="hidden" aria-labelledby="pfLabel"></select>
+          <select id="pfNumber" class="hidden" data-i18n-aria-label="public_service_page.number_filter" aria-label="WhatsApp number"></select>
           <a class="btn ghost hidden" id="profilesCsv" href="#" download data-i18n="public_service_page.profile_download">Download spreadsheet (CSV)</a>
         </div>
         <label id="pfNamedBox" class="hidden"><input type="checkbox" id="pfNamed"> <span data-i18n="public_service_page.profile_named_only">Only identified contacts</span></label>
@@ -1006,11 +1007,13 @@
 
   // The profile filter: the fields and values the contacts have; the list and the
   // spreadsheet follow what is picked. Hidden while the plugin gives no profile.
+  // With extra WhatsApp numbers, also the number the contact wrote to.
   var PROFILES = '/api/public-support/profiles', profileFields = [];
   function option(value, text){ var o = el('option', null, text); o.value = value; return o; }
   function profileQuery(){
     var f = $('pfField').value, named = $('pfNamed').checked ? '&named=1' : '';
-    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named;
+    var number = $('pfNumber').value ? '&number=' + encodeURIComponent($('pfNumber').value) : '';
+    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named + number;
   }
   function updateProfilesCsv(){
     $('profilesCsv').href = '/api/public-support/profiles.csv?agent=' + encodeURIComponent(agenteAtual.agentId)
@@ -1021,15 +1024,22 @@
     profileFields = []; $('pfField').textContent = ''; $('pfValue').textContent = '';
     $('pfValue').classList.add('hidden'); $('profileFilter').classList.add('hidden');
     $('pfNamed').checked = false; $('pfNamedBox').classList.add('hidden');
+    $('pfNumber').textContent = ''; $('pfNumber').classList.add('hidden');
     pedir(PROFILES + '?agent=' + encodeURIComponent(id) + '&lang=' + encodeURIComponent(document.documentElement.lang)).then(function(j){
-      if (agenteAtual.agentId !== id || $('pfField').value || $('pfNamed').checked) return;
+      if (agenteAtual.agentId !== id || $('pfField').value || $('pfNamed').checked || $('pfNumber').value) return;
       profileFields = j.fields || [];
+      var numbers = j.numbers || [];
+      if (numbers.length) {
+        $('pfNumber').appendChild(option('', t('number_filter_all'))); $('pfNumber').appendChild(option('own', t('number_filter_own')));
+        numbers.forEach(function(n){ $('pfNumber').appendChild(option(n.id, n.label)); });
+      }
+      $('pfNumber').classList.toggle('hidden', !numbers.length);
       $('pfField').appendChild(option('', t('profile_filter_all')));
       profileFields.forEach(function(f){ $('pfField').appendChild(option(f.label, f.label)); });
       $('profilesCsv').classList.toggle('hidden', !canEdit());
       $('pfLabel').classList.toggle('hidden', !profileFields.length); $('pfField').classList.toggle('hidden', !profileFields.length);
       $('pfNamedBox').classList.toggle('hidden', !j.named);
-      $('profileFilter').classList.toggle('hidden', !profileFields.length && !j.named);
+      $('profileFilter').classList.toggle('hidden', !profileFields.length && !j.named && !numbers.length);
       updateProfilesCsv();
     }).catch(function(){});
   }
@@ -1043,6 +1053,7 @@
   });
   $('pfValue').addEventListener('change', reloadContacts);
   $('pfNamed').addEventListener('change', reloadContacts);
+  $('pfNumber').addEventListener('change', reloadContacts);
 
   function carregarContatos(){
     var antes = contatos.length ? contatos[contatos.length - 1].ultimaEm : null;
@@ -1074,6 +1085,7 @@
     }
     var meta = t('message_count', { count: c.mensagens });
     if (c.conversations > 1) meta += ' · ' + t('conversation_count', { count: c.conversations });
+    if (c.numberLabel) meta += ' · ' + c.numberLabel;
     d.appendChild(el('div', 'meta', meta));
     d.addEventListener('click', function(){ abrirConversa(c); });
     $('contatos').appendChild(d);
@@ -1124,7 +1136,7 @@
     contatoAtual = c; maisAntiga = null; topConversation = null; newest = null; bottomConversation = null;
     Array.prototype.forEach.call(document.querySelectorAll('.ct'), function(x){ x.classList.toggle('sel', x.dataset.id === c.id); });
     $('convTitulo').textContent = c.name || c.endereco;
-    $('convSub').textContent = (c.name ? c.endereco + ' · ' : '') + channelName(c);
+    $('convSub').textContent = (c.name ? c.endereco + ' · ' : '') + channelName(c) + (c.numberLabel ? ' · ' + c.numberLabel : '');
     $('convVazia').classList.add('hidden'); $('convBox').classList.remove('hidden');
     bringConversation();
     $('conversa').textContent = ''; msg($('convMsg'), '');

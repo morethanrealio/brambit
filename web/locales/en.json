@@ -1337,6 +1337,9 @@
     "profile_download": "Download spreadsheet (CSV)",
     "profile_filter_none": "No one matches this filter.",
     "profile_named_only": "Only identified contacts",
+    "number_filter": "WhatsApp number",
+    "number_filter_all": "Every number",
+    "number_filter_own": "Main number",
     "activity_profiles_exported": "Downloaded the profile spreadsheet"
   },
   "wa_campaigns": {

@@ -24,7 +24,7 @@ const { createAccountScope } = await import('../web/account-scope.mjs');
 
 const TZ = 'America/Sao_Paulo';
 
-async function setup(t, { mail = { enabled: () => false, send: async () => { throw new Error('no e-mail in tests'); } }, ganchos = null, themes = () => ['client-a'] } = {}) {
+async function setup(t, { mail = { enabled: () => false, send: async () => { throw new Error('no e-mail in tests'); } }, ganchos = null, themes = () => ['client-a'], numbers = undefined } = {}) {
   const db = new PGlite(); t.after(() => db.close());
   await db.exec(`CREATE SCHEMA mtr_harness;
     CREATE TABLE mtr_harness.users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text UNIQUE NOT NULL, name text,
@@ -51,16 +51,16 @@ async function setup(t, { mail = { enabled: () => false, send: async () => { thr
   const model = () => ({ name: 'fake', async complete() { return { stop: 'end', text: 'ok', usage: { in: 1, out: 1 } }; } });
   const turns = createAtendimentoPublico({ store, makeProvider: model, recordUsage: async () => {}, saldo: async () => ({ over: false }),
     agora: () => 'segunda', ganchos, log: { error() {} } });
-  const contact = async (agentId, phone) => {
+  const contact = async (agentId, phone, waNumber) => {
     await store.configurar(agentId, owner, { ativo: true });
-    return (await turns.turno({ agentId, canal: 'whatsapp', endereco: phone, mensagem: 'oi' })).contatoId;
+    return (await turns.turno({ agentId, canal: 'whatsapp', endereco: phone, mensagem: 'oi', waNumber })).contatoId;
   };
   const rotas = createRotas();
   const send = (res, status, body, headers = {}) => Object.assign(res, { status, body, headers });
   const fail = (res, st, msg, e) => { throw e; };
   registrarRotasDoDono({ rotas, store, webStore: createPublicWebStore(pool), send, fail, tooManyRequests: () => false, agenteDoNumero: () => null,
     prompts, defaultTexts: async () => ({ written: 'default', spoken: null }), areas, metrics: createMetricsStore(pool, { timezone: TZ }), metricCards: turns.metricCards, contactProfiles: turns.contactProfiles,
-    contactNames: turns.contactNames, activity });
+    contactNames: turns.contactNames, activity, numbers });
   registerClientAreaRoutes({ rotas, areas, send, fail, tooManyRequests: () => false, publicBase: () => 'https://panel.example/', mail, activity, log: { error() {} }, themes });
   const ask = async (who, method, path, body) => {
     const req = Readable.from(body ? [JSON.stringify(body)] : []); req.method = method;
@@ -345,7 +345,7 @@ test('profile: the plugin reads each contact\'s notes into fields on the contact
   const list = await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}&lang=pt-br`);
   assert.deepEqual(list.body.contatos[0].profile, [{ label: 'Customer', value: 'Professional' }, { label: 'Skin', value: 'oily' }, { label: 'Visits', value: 3 }]);
   assert.ok(!JSON.stringify(list.body).includes('internal'), 'the notes themselves never reach the screen');
-  assert.deepEqual(asked.at(-1), { agentId: agA, language: 'pt-BR', contacts: [{ id: contactA, notes: { kind: 'pro', search_1: 'internal', skin: 'oily' } }] });
+  assert.deepEqual(asked.at(-1), { agentId: agA, language: 'pt-BR', contacts: [{ id: contactA, notes: { kind: 'pro', search_1: 'internal', skin: 'oily' }, channel: 'whatsapp', address: '5511000000001' }] });
   assert.deepEqual((await ask(viewerB, 'GET', `/api/publico/contatos?agente=${agB}`)).body.contatos.map((c) => [c.id, c.profile]),
     [[contactB, [{ label: 'Customer', value: 'Home' }, { label: 'Visits', value: 3 }]]], 'a field without a value is left out');
   assert.equal((await ask(viewerB, 'GET', `/api/publico/contatos?agente=${agA}`)).status, 404);
@@ -382,8 +382,35 @@ test('profile filter and spreadsheet: a field\'s value, or one item of a list, p
     [{ action: 'profiles_exported', detail: { rows: 2, filtered: true } }]);
   assert.equal((await ask(viewerB, 'GET', `${PROFILES_CSV_PATH}?agent=${agB}`)).status, 403, 'a viewer reads the list but downloads nothing');
   assert.equal((await ask(viewerB, 'GET', `${PROFILES_PATH}?agent=${agB}`)).status, 200);
+  assert.equal((await ask(viewerB, 'GET', `${PROFILES_PATH}?agent=${agB}`)).body.numbers, undefined, 'no extra number, no number filter');
   assert.equal((await ask(viewerB, 'GET', `${PROFILES_PATH}?agent=${agA}`)).status, 404);
   assert.ok([PROFILES_PATH, PROFILES_CSV_PATH].every((p) => panelScope(areas).api('GET', p)), 'a panel account reaches both');
+});
+
+test('number filter: with extra WhatsApp numbers, the list keeps only who wrote to one of them and names it on the row', async (t) => {
+  const STORE = '700000000000001', GONE = '700000000000002';
+  const s = await setup(t, { numbers: async () => [{ phoneId: STORE, label: 'Store 1' }],
+    ganchos: { async contactProfiles(q) { return Object.fromEntries(q.contacts.map((c) => [c.id, [{ label: 'Skin', value: c.notes.skin }]])); } } });
+  const { ask, store, adminA, agA } = s;
+  const { contactA } = await twoClients(s);
+  const second = await s.contact(agA, '5511000000003', STORE);
+  const third = await s.contact(agA, '5511000000004', GONE);
+  await store.lembrar(contactA, 'skin', 'oily'); await store.lembrar(second, 'skin', 'oily');
+  const list = async (q) => (await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}${q}`)).body.contatos;
+  const ids = async (q) => (await list(q)).map((c) => c.id);
+
+  assert.deepEqual(await ids(''), [third, second, contactA]);
+  assert.deepEqual(await ids('&number=' + STORE), [second]);
+  assert.deepEqual(await ids('&number=own'), [contactA], 'the installation\'s number: who wrote to no extra one');
+  assert.deepEqual(await ids('&number=' + STORE + '&days=7'), [second]);
+  assert.deepEqual(await ids('&field=Skin&value=oily'), [second, contactA]);
+  assert.deepEqual(await ids('&field=Skin&value=oily&number=own'), [contactA]);
+  assert.deepEqual(await ids('&number=x'), [third, second, contactA], 'not a number id: no filter');
+  assert.deepEqual((await list('')).map((c) => [c.numberLabel ?? null, 'waNumber' in c]), [[null, false], ['Store 1', false], [null, false]],
+    'a number no longer registered has no name to show');
+  assert.deepEqual((await ask(adminA, 'GET', `${PROFILES_PATH}?agent=${agA}`)).body.numbers, [{ id: STORE, label: 'Store 1' }]);
+  const csv = await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&number=${STORE}`);
+  assert.deepEqual(csv.body.replace(/^\ufeff/, '').trim().split('\r\n').map((l) => l.split('","').at(0)), ['"contact', '"5511000000003']);
 });
 
 test('contact names: the plugin names a contact from its notes; the list shows it, filters by it and puts it in the spreadsheet', async (t) => {

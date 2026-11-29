@@ -1337,6 +1337,9 @@
     "profile_download": "Baixar planilha (CSV)",
     "profile_filter_none": "Ninguém com esse filtro.",
     "profile_named_only": "Só contatos identificados",
+    "number_filter": "Número de WhatsApp",
+    "number_filter_all": "Todos os números",
+    "number_filter_own": "Número principal",
     "activity_profiles_exported": "Baixou a planilha de perfis"
   },
   "wa_campaigns": {
