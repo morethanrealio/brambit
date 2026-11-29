@@ -1,7 +1,7 @@
 // The panel's WhatsApp item (public-support-panel.mjs): message templates for the
 // installation's number (wa-templates.mjs), the lists of who a campaign goes to
-// (wa-lists.mjs), the campaigns (wa-campaigns.mjs) and the extra numbers the assistant
-// answers (wa-numbers.mjs). It is a panel template of the core's own,
+// (wa-lists.mjs), the campaigns (wa-campaigns.mjs), the extra numbers the assistant
+// answers (wa-numbers.mjs) and the automations (wa-automations.mjs). It is a panel template of the core's own,
 // so it goes through the same gate as a plugin's (TEMPLATE_API_PATH in
 // public-support-owner.mjs): the installation's admin turns it on per assistant on
 // /admin/settings, every role reads, only the owner and area admins change, and each
@@ -19,9 +19,11 @@ const bad = (error, extra = {}) => ({ status: 400, body: { error, ...extra } });
 // templates = createWaTemplates(); readTemplate from wa-templates.mjs; lists =
 // createWaLists() and readList from wa-lists.mjs (without them, no list requests);
 // campaigns = createWaCampaigns() and readCampaign from wa-campaigns.mjs (the same);
-// numbers = createWaNumbers() and readNumber from wa-numbers.mjs (the same).
+// numbers = createWaNumbers() and readNumber from wa-numbers.mjs (the same);
+// automations = createWaAutomations() and readAutomation from wa-automations.mjs (the same).
 // → api(ctx) as a panel template's (see TEMPLATE_API_PATH).
-export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null, numbers = null, readNumber = null }) {
+export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null, numbers = null, readNumber = null,
+  automations = null, readAutomation = null }) {
   const who = (user) => ({ id: user?.id ?? null, name: user?.name || user?.email || null });
   const get = {
     // ready: false = the installation has no WhatsApp Business account set, so nothing can be created.
@@ -117,6 +119,36 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       if (b.numberId != null && !UUID.test(String(b.numberId))) return bad('id_invalid');
       if (!(await lists.sources(agentId, language)).some((s) => s.id === b.source)) return bad('source_invalid');
       return (await numbers.setSource(agentId, b.source, b.numberId ?? null)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
+    };
+  }
+  if (automations && readAutomation) {
+    const uuid = (v) => (UUID.test(String(v ?? '')) ? String(v) : null);
+    const missing = { status: 404, body: { error: 'not_found' } };
+    // triggers = what the plugin offers this assistant (none = the screen shows no
+    // automations); live: false = automations here reach only the assistant's test contacts.
+    get.automations = async ({ agentId, language }) => ({ body: { automations: await automations.list(agentId), triggers: await automations.triggers(agentId, language),
+      live: automations.live() } });
+    // How many people a trigger names now: a count, never who.
+    get['automation-due'] = async ({ agentId, language, query }) => {
+      const r = await automations.due(agentId, query.get('trigger') ?? '', language);
+      return r.error ? { status: r.error === 'trigger_invalid' ? 400 : 409, body: r } : { body: r };
+    };
+    post['automation-create'] = async ({ agentId, user, language }, b) => {
+      const { automation, error } = readAutomation(b);
+      if (error) return bad(error);
+      const r = await automations.create(agentId, automation, who(user), language);
+      return r.error ? { status: 409, body: r } : { body: { ok: true, ...r } };
+    };
+    for (const act of ['pause', 'resume']) {
+      post[`automation-${act}`] = async ({ agentId }, b) => {
+        if (!uuid(b.id)) return bad('id_invalid');
+        if (await automations[act](agentId, b.id)) return { body: { ok: true } };
+        return (await automations.get(agentId, b.id)) ? { status: 409, body: { error: 'automation_state' } } : missing;
+      };
+    }
+    post['automation-delete'] = async ({ agentId }, b) => {
+      if (!uuid(b.id)) return bad('id_invalid');
+      return (await automations.remove(agentId, b.id)) ? { body: { ok: true } } : missing;
     };
   }
   return async (ctx) => {

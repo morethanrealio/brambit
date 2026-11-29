@@ -282,6 +282,21 @@ export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, s
     return by;
   };
 
+  // For the assistant, when this number writes: the campaign message it got in the
+  // last NOTE_DAYS days (a campaign is not in the conversation's history) → {sentAt,
+  // text}, or null.
+  async function lastNote(agentId, phone) {
+    const digits = String(phone ?? '').replace(/\D/g, '');
+    if (!digits) return null;
+    const { rows: [r] } = await pool.query(
+      `SELECT c.template_body, c.variables, m.sent_at FROM ${M} m JOIN ${C} c ON c.id = m.campaign_id
+       WHERE c.agent_id = $1 AND m.status = 'sent' AND m.sent_at > now() - interval '${NOTE_DAYS} days' AND (m.wa_key = ANY($2::text[]) OR m.phone_key = ANY($2::text[]))
+       ORDER BY m.sent_at DESC LIMIT 1`, [agentId, keysOf([digits])]);
+    if (!r) return null;
+    const text = renderTemplate(r.template_body, (r.variables ?? []).map((v) => (v.kind === 'first_name' ? '[first name]' : v.value)));
+    return { sentAt: new Date(r.sent_at), text: `On ${new Date(r.sent_at).toISOString().slice(0, 10)} this business sent this contact a campaign message on WhatsApp, from this same number. It is not in the history below. Its text, with [first name] where the person's name went:\n"""\n${text}\n"""\nIf the contact is answering it, carry on from it as the one who sent it; do not send it again.` };
+  }
+
   return {
     tick,
     live: sending.live,
@@ -402,18 +417,8 @@ export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, s
       return true;
     },
 
-    // For the assistant, when this number writes: the campaign message it got in the
-    // last NOTE_DAYS days (a campaign is not in the conversation's history), or null.
-    async note(agentId, phone) {
-      const digits = String(phone ?? '').replace(/\D/g, '');
-      if (!digits) return null;
-      const { rows: [r] } = await pool.query(
-        `SELECT c.template_body, c.variables, m.sent_at FROM ${M} m JOIN ${C} c ON c.id = m.campaign_id
-         WHERE c.agent_id = $1 AND m.status = 'sent' AND m.sent_at > now() - interval '${NOTE_DAYS} days' AND (m.wa_key = ANY($2::text[]) OR m.phone_key = ANY($2::text[]))
-         ORDER BY m.sent_at DESC LIMIT 1`, [agentId, keysOf([digits])]);
-      if (!r) return null;
-      const text = renderTemplate(r.template_body, (r.variables ?? []).map((v) => (v.kind === 'first_name' ? '[first name]' : v.value)));
-      return `On ${new Date(r.sent_at).toISOString().slice(0, 10)} this business sent this contact a campaign message on WhatsApp, from this same number. It is not in the history below. Its text, with [first name] where the person's name went:\n"""\n${text}\n"""\nIf the contact is answering it, carry on from it as the one who sent it; do not send it again.`;
-    },
+    // The text of lastNote, or null.
+    async note(agentId, phone) { return (await lastNote(agentId, phone))?.text ?? null; },
+    lastNote,
   };
 }
