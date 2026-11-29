@@ -3744,7 +3744,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     parameters: {
       type: 'object',
       properties: {
-        tipo: {type:'string',enum:['geral','curadoria','busca_email'],description:'Classify the request: curadoria for news/articles curation, busca_email (follow/triage emails by term, sender or period) or geral (another task).'},
+        tipo: {type:'string',enum:['geral','curadoria','busca_email'],description:'Classify the request: curadoria for news/articles curation, busca_email (follow/triage emails by term, sender or period, or list what still waits for the owner\'s reply) or geral (another task).'},
         curadoria: curationToolSchema,
         busca_email: emailSearchToolSchema,
         titulo: { type: 'string', description: 'Short name of the routine, e.g.: "Lembretes de reunião" or "Resumo da agenda".' },

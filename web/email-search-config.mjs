@@ -25,7 +25,7 @@ export const emailSearchToolSchema = {
     days: { type: 'integer', minimum: 1, maximum: EMAIL_SEARCH_MAX_DAYS, description: `Window in days counting from now (1-${EMAIL_SEARCH_MAX_DAYS}). Default ${EMAIL_SEARCH_DEFAULT_DAYS}. Daily routine = 1 or 2.` },
     unreadOnly: { type: 'boolean', description: 'Unread only.' },
     withAttachment: { type: 'boolean', description: 'With attachment only.' },
-    awaitingReply: { type: 'boolean', description: 'Only conversations still waiting for the owner\'s reply: the platform opens each conversation found and keeps it only when the last message is not the owner\'s, read or unread. Use for "what have I not answered yet" / pending replies / inbox triage of what needs an answer; the routine then reports pending conversations, not new mail. Leave terms and senders empty to cover the whole mailbox and set days to how far back a pending conversation still matters (e.g. 7 or 14).' },
+    awaitingReply: { type: 'boolean', description: 'Only conversations still waiting for the owner\'s reply: the platform opens each conversation found and keeps it only when the last message is not the owner\'s, read or unread. Use for "what have I not answered yet" / pending replies / inbox triage of what needs an answer; the routine then reports pending conversations, not new mail. It is about what the OWNER owes: emails the owner sent that nobody answered are not covered. Leave terms and senders empty to cover the whole mailbox and set days to how far back a pending conversation still matters (e.g. 7 or 14).' },
   },
 };
 
@@ -85,8 +85,10 @@ export function looksLikeEmailSearch(prompt) {
   if (!p) return false;
   const mail = /\b(gmail|outlook|hotmail|e-?mails?|caixa de entrada|inbox|mensagens? d[eo] e-?mail)\b/.test(p);
   const act = /\b(busc|busq|procur|verific|consult|chec|cheq|le[ir]|varr|monitor|acompanh|triag|resum|filtr)/.test(p);
+  // What still waits for a reply is a search too (awaitingReply), whatever the verb.
+  const pending = /\b(pend[eê]n|n[ãa]o respond|sem resposta|aguarda(m|ndo) (a )?(minha |sua )?resposta|unanswered|pending|awaiting (my |a )?reply)/.test(p);
   const mixed = /\b(agenda|calend[aá]rio|drive|planilha|reuni[õo]es)\b/.test(p);
-  return mail && act && !mixed;
+  return mail && (act || pending) && !mixed;
 }
 
 // Same as prepareCurationChange: returns the new config (the routine's entire

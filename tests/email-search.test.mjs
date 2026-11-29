@@ -44,6 +44,10 @@ await test('looksLikeEmailSearch', () => {
   assert.equal(looksLikeEmailSearch('Busque no Gmail mensagens da QuintoAndar'), true);
   assert.equal(looksLikeEmailSearch('resuma minha agenda e meus e-mails'), false);
   assert.equal(looksLikeEmailSearch('me lembre de beber água'), false);
+  // What still waits for a reply is a search; a reminder to answer one email is not.
+  assert.equal(looksLikeEmailSearch('liste as pendências de e-mail ainda não respondidas, lidas ou não'), true);
+  assert.equal(looksLikeEmailSearch('which emails are still awaiting my reply'), true);
+  assert.equal(looksLikeEmailSearch('toda sexta me lembre de responder o e-mail do contador'), false);
 });
 
 // ---- prepare ----
