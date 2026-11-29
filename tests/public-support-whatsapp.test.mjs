@@ -4,7 +4,8 @@
 // code still works before that; the linked owner never falls into public. Real inbox
 // (local PostgreSQL) and the real handler; the public turn is fake. Chopped-up messages
 // become a single turn, and rich plugin outputs go out as their own messages. A photo
-// goes with the turn only as the answer to the assistant's request.
+// goes with the turn only as the answer to the assistant's request. A message to an extra
+// number goes to public support whoever sent it, and its reply leaves through that number.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inboxFixture,uuid} from '../test-support/wa-inbox-fixture.mjs';
@@ -23,9 +24,12 @@ let n=0;const msg=(from,text,extra={})=>({id:'publico-'+(++n),from,type:'text',t
 test('WhatsApp: unknown sender goes to public support only when enabled; owner and connection code keep working as before',{timeout:40000,skip:postgresSkipReason()},async t=>{
  const f=await inboxFixture();const handlers=[];t.after(async()=>{for(const h of handlers)await h.stop();await f.close();});
 
- const original=globalThis.fetch;const sent=[];t.after(()=>{globalThis.fetch=original;});
+ const original=globalThis.fetch;const sent=[],routes=[];t.after(()=>{globalThis.fetch=original;});
  globalThis.fetch=async(url,options)=>{
   assert(String(url).startsWith('https://graph.facebook.com/'),'unexpected network');
+  // routes: the number each message left through and the token it was sent with.
+  const through=String(url).match(/\/([^/]+)\/messages$/);
+  if(through&&options?.body){const b=JSON.parse(options.body);if(b.type==='text')routes.push([through[1],options.headers.authorization,b.to,b.text.body]);}
   // Received media: its address, then its bytes (photo-ok is a JPEG, anything else is not an image).
   if(String(url).includes('/download/'))return {ok:true,arrayBuffer:async()=>Uint8Array.from(String(url).endsWith('/photo-ok')?JPEG:Buffer.from('not an image at all')).buffer};
   const media=String(url).match(/\/(photo-\w+)$/);
@@ -43,7 +47,10 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
  const done=async()=>!(await f.pool.query("SELECT 1 FROM mtr_harness.whatsapp_inbox WHERE state NOT IN ('completed','ignored','uncertain')")).rows.length;
  const estado=async id=>(await f.pool.query('SELECT state FROM mtr_harness.whatsapp_inbox WHERE wamid=$1',[id])).rows[0]?.state;
  let ligado=true,indisponivel='indisponível';const turnos=[],dono=[];let turno=async({mensagem})=>({text:'público: '+mensagem});
- const publico={atende:async()=>ligado,turno:async m=>{turnos.push(m);return turno(m);},unavailableReply:()=>indisponivel};
+ // extras: the extra numbers registered now (id → {phoneId, token}); extraOn: whether their assistant answers.
+ const extras=new Map();let extraOn=true;
+ const publico={atende:async number=>number?extraOn:ligado,turno:async m=>{turnos.push(m);return turno(m);},unavailableReply:number=>number?'fechado':indisponivel,
+  numbers:()=>[...extras.keys()],number:id=>extras.get(id)||null};
  const inbox=createWaInbox(f.pool,{seal:encryptSecret,open:decryptSecret,lookupRecipient});t.after(()=>inbox.release());
  const h=createWhatsAppHandler({inbox,db,publico,
   loadAgent:async(id,user)=>user===uuid(1)&&id===uuid(11)?{id,name:'Alpha'}:null,runConversation:async(a,u,text)=>{dono.push(text);return {text:'dono: '+text};}});
@@ -136,5 +143,31 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
  await t.test('no public support here: the login message, no public turn',async()=>{
   sent.length=0;indisponivel=null;
   await chegar(msg(CLIENTE,'oi'));assert.match(sent[0].text,/faça login/);assert.deepEqual(turnos,[]);
+ });
+ await t.test('an extra number: its sender goes to public support even with an account, and the reply leaves through it',async()=>{
+  const reset=()=>{sent.length=0;turnos.length=0;dono.length=0;routes.length=0;};
+  const to=(...parts)=>({entry:[{changes:parts.map(([number,...messages])=>({value:{metadata:{phone_number_id:number},messages}}))}]});
+  const arrive=async p=>{await h.accept(p);await h.accept(p);await h.process(p);await until(done);}; // Meta's retry repeats none
+  reset();ligado=true;indisponivel='indisponível';
+  extras.set('extra-shop',{phoneId:'extra-shop',token:'shop-token'});extras.set('extra-kiosk',{phoneId:'extra-kiosk',token:null});
+  // The owner writes to the shop's number; the same customer writes to the kiosk's and to the installation's.
+  const a=msg(DONO,'oi na loja'),b=msg(CLIENTE,'oi no quiosque'),c=msg(CLIENTE,'oi no principal');
+  await arrive(to(['extra-shop',a],['extra-kiosk',b],['synthetic-phone',c]));
+  const byText=(x,y)=>String(x.mensagem??x[3]).localeCompare(String(y.mensagem??y[3]));
+  assert.deepEqual([...turnos].sort(byText),[{endereco:DONO,mensagem:'oi na loja',numero:'extra-shop'},{endereco:CLIENTE,mensagem:'oi no principal'},{endereco:CLIENTE,mensagem:'oi no quiosque',numero:'extra-kiosk'}]);
+  assert.deepEqual([...routes].sort(byText),[['extra-shop','Bearer shop-token',DONO,'público: oi na loja'],['synthetic-phone','Bearer synthetic',CLIENTE,'público: oi no principal'],
+   ['extra-kiosk','Bearer synthetic',CLIENTE,'público: oi no quiosque']]);
+  assert.deepEqual(dono,[]);
+  for(const m of [a,b,c])assert.equal(await estado(m.id),'completed');
+  // The owner on the installation's number is still the owner.
+  reset();await chegar(msg(DONO,'oi do dono'));await until(async()=>sent.length===1);
+  assert.deepEqual([dono,turnos,routes],[['oi do dono'],[],[['synthetic-phone','Bearer synthetic',DONO,'dono: oi do dono']]]);
+  // Its assistant is off: the neutral reply, through that number.
+  reset();extraOn=false;await arrive(to(['extra-kiosk',msg(CLIENTE,'oi')]));
+  assert.deepEqual([turnos,routes],[[],[['extra-kiosk','Bearer synthetic',CLIENTE,'fechado']]]);
+  // A number that is not registered (any more) is somebody else's: not admitted, not answered.
+  reset();extraOn=true;extras.delete('extra-shop');const gone=msg(CLIENTE,'oi na loja');
+  await arrive(to(['extra-shop',gone],['never-registered',msg(CLIENTE,'oi')]));await wait(150);
+  assert.deepEqual([turnos,sent,await estado(gone.id)],[[],[],undefined]);
  });
 });

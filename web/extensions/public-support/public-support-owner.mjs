@@ -379,9 +379,12 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     if (!contact.held) return send(res, 409, { error: 'not_held' });
     let partial = false;
     if (contact.channel === 'whatsapp') {
-      if (!whatsappReply?.enabled() || agenteDoNumero() !== c.agentId) return send(res, 409, { error: 'channel_unavailable' });
+      // The reply leaves through the number the contact wrote to: an extra number of
+      // this assistant that is still registered, or the installation's.
+      const number = contact.waNumber ? whatsappReply?.number?.(contact.waNumber, c.agentId) ?? null : null;
+      if (!whatsappReply?.enabled() || (contact.waNumber ? !number : agenteDoNumero() !== c.agentId)) return send(res, 409, { error: 'channel_unavailable' });
       if (!contact.lastInboundAt || Date.now() - new Date(contact.lastInboundAt).getTime() >= whatsappReply.windowMs) return send(res, 409, { error: 'window_closed' });
-      try { await whatsappReply.send(contact.address, text, { userId: c.ownerId, agentId: c.agentId }); }
+      try { await whatsappReply.send(contact.address, text, { userId: c.ownerId, agentId: c.agentId, ...(number ? { number } : {}) }); }
       catch (e) {
         // A long text goes out in parts: when some left, the contact read them, so it is recorded.
         if (!e?.wamids?.length) return fail(res, 502, 'not_delivered', e);

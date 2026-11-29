@@ -7,6 +7,10 @@
 // since the number is a single one. A second one fails at boot.
 // whatsapp: what the channel (whatsapp.mjs, `publico`) calls. atende() → whether
 // someone answers now; turno({endereco, mensagem, imagens?}) → the reply.
+// The answerer may also answer extra numbers of its own: numbers() → their phone
+// number ids, number(id) → { phoneId, token } or null; atende(id) and
+// turno({..., numero: id}) then speak of that number, and unavailableReply(id) is
+// what its sender reads while nobody answers.
 export function createGuestContacts() {
   let answerer = null;
   return {
@@ -16,8 +20,11 @@ export function createGuestContacts() {
       answerer = { owner, whatsapp };
     },
     whatsapp: {
-      atende: async () => !!answerer && !!(await answerer.whatsapp.atende()),
+      atende: async (number) => !!answerer && !!(await answerer.whatsapp.atende(number)),
       turno: (args) => answerer.whatsapp.turno(args),
+      numbers: () => answerer?.whatsapp.numbers?.() ?? [],
+      number: (id) => answerer?.whatsapp.number?.(id) ?? null,
+      unavailableReply: (number) => (number ? answerer?.whatsapp.unavailableReply?.(number) ?? null : null),
     },
   };
 }

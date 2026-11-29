@@ -1,6 +1,7 @@
 // The panel's WhatsApp item (public-support-panel.mjs): message templates for the
 // installation's number (wa-templates.mjs), the lists of who a campaign goes to
-// (wa-lists.mjs) and the campaigns (wa-campaigns.mjs). It is a panel template of the core's own,
+// (wa-lists.mjs), the campaigns (wa-campaigns.mjs) and the extra numbers the assistant
+// answers (wa-numbers.mjs). It is a panel template of the core's own,
 // so it goes through the same gate as a plugin's (TEMPLATE_API_PATH in
 // public-support-owner.mjs): the installation's admin turns it on per assistant on
 // /admin/settings, every role reads, only the owner and area admins change, and each
@@ -17,9 +18,10 @@ const bad = (error, extra = {}) => ({ status: 400, body: { error, ...extra } });
 
 // templates = createWaTemplates(); readTemplate from wa-templates.mjs; lists =
 // createWaLists() and readList from wa-lists.mjs (without them, no list requests);
-// campaigns = createWaCampaigns() and readCampaign from wa-campaigns.mjs (the same).
+// campaigns = createWaCampaigns() and readCampaign from wa-campaigns.mjs (the same);
+// numbers = createWaNumbers() and readNumber from wa-numbers.mjs (the same).
 // → api(ctx) as a panel template's (see TEMPLATE_API_PATH).
-export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null }) {
+export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null, numbers = null, readNumber = null }) {
   const who = (user) => ({ id: user?.id ?? null, name: user?.name || user?.email || null });
   const get = {
     // ready: false = the installation has no WhatsApp Business account set, so nothing can be created.
@@ -86,6 +88,21 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
         return (await campaigns.get(agentId, b.id)) ? { status: 409, body: { error: 'campaign_state' } } : missing;
       };
     }
+  }
+  if (numbers && readNumber) {
+    // A number's token goes in and never comes back: the screen learns only whether it has one.
+    get.numbers = async ({ agentId }) => ({ body: { numbers: await numbers.list(agentId) } });
+    post['number-create'] = async ({ agentId, user }, b) => {
+      const { number, error } = readNumber(b);
+      if (error) return bad(error);
+      const r = await numbers.create(agentId, number, who(user));
+      if (r.error) return { status: r.error === 'meta_refused' ? 422 : 409, body: r };
+      return { body: { ok: true, number: r.number } };
+    };
+    post['number-delete'] = async ({ agentId }, b) => {
+      if (!UUID.test(String(b.id ?? ''))) return bad('id_invalid');
+      return (await numbers.remove(agentId, b.id)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
+    };
   }
   return async (ctx) => {
     const op = ctx.query.get('op') ?? '';

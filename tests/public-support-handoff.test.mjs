@@ -35,7 +35,8 @@ async function setup(t, config = {}) {
     return { stop: 'end', text: 'reply ' + calls.length, usage: { in: 1, out: 1 } };
   } });
   const { turno } = createAtendimentoPublico({ store, makeProvider: provider, recordUsage: async () => {}, saldo: async () => ({ over: false }), agora: () => 'now', log: { error() {}, info() {} } });
-  const says = (mensagem, endereco = '5511000000001', canal = 'whatsapp') => turno({ agentId: agent, canal, endereco, mensagem });
+  // waNumber: the extra number the contact wrote to (null = the installation's).
+  const says = (mensagem, endereco = '5511000000001', canal = 'whatsapp', waNumber) => turno({ agentId: agent, canal, endereco, mensagem, ...(waNumber === undefined ? {} : { waNumber }) });
   const roles = { [owner]: 'owner', [admin]: 'admin', [viewer]: 'viewer' };
   const access = async (userId) => (roles[userId] ? { ownerId: owner, role: roles[userId] } : null);
   const areas = { contactAccess: access, agentAccess: async (userId, agentId) => { const a = await access(userId); return a && { ...a, agentId }; } };
@@ -43,11 +44,12 @@ async function setup(t, config = {}) {
   const rotas = createRotas();
   const send = (res, status, body) => Object.assign(res, { status, body });
   // The installation's number: wa.sent = what left on it; wa.fail = the error the next send throws.
-  const wa = { on: true, sent: [], fail: null };
+  // wa.numbers = the extra numbers registered ({ phoneId: { agentId, token } }).
+  const wa = { on: true, sent: [], fail: null, numbers: {} };
   const whatsappReply = { enabled: () => wa.on, windowMs: 24 * 3600_000, async send(to, text, ident) {
     if (wa.fail) { const e = wa.fail; wa.fail = null; throw e; }
     wa.sent.push([to, text, ident]);
-  } };
+  }, number: (phoneId, agentId) => (wa.numbers[phoneId]?.agentId === agentId ? { phoneId, token: wa.numbers[phoneId].token } : null) };
   const webStore = createPublicWebStore(pool);
   registrarRotasDoDono({ rotas, store, webStore, send, fail: (res, st, msg, e) => { if (st === 500) throw e; return send(res, st, { error: msg }); }, tooManyRequests: () => false, agenteDoNumero: () => agent,
     areas, activity: { record: async (line) => activity.push([line.actorId, line.action]) }, handoff: createHandoffStore(pool), whatsappReply });
@@ -156,6 +158,25 @@ test('handoff: what the person writes leaves on the contact\'s channel, stays in
   assert.equal((await ask(owner, 'POST', REPLY_PATH, { contactId: web.contatoId, text: 'A person here now.' })).status, 200);
   assert.equal(wa.sent.length, 2);
   assert.deepEqual((await webStore.history(agent, visitor)).map((m) => [m.role, m.text]).at(-1), ['assistant', 'A person here now.']);
+});
+
+test('handoff: the reply to a contact that wrote to an extra number leaves through that number while it is registered', async (t) => {
+  const { owner, agent, says, ask, wa } = await setup(t);
+  const SHOP = '20002', ident = { userId: owner, agentId: agent };
+  wa.numbers[SHOP] = { agentId: agent, token: 'shop-token' };
+  const { contatoId: contactId } = await says('hello', '5511000000001', 'whatsapp', SHOP);
+  await ask(owner, 'POST', HANDOFF_PATH, { contactId, held: true });
+  const reply = async (text) => (await ask(owner, 'POST', REPLY_PATH, { contactId, text })).status;
+  assert.equal(await reply('From the shop.'), 200);
+  // No longer this assistant's, then no longer registered: nothing leaves through another number.
+  wa.numbers[SHOP].agentId = randomUUID();
+  assert.equal(await reply('Lost.'), 409);
+  delete wa.numbers[SHOP];
+  assert.equal(await reply('Lost.'), 409);
+  // The contact writes to the installation's number: the reply follows it there.
+  await says('are you there?', '5511000000001', 'whatsapp', null);
+  assert.equal(await reply('Here.'), 200);
+  assert.deepEqual(wa.sent, [['5511000000001', 'From the shop.', { ...ident, number: { phoneId: SHOP, token: 'shop-token' } }], ['5511000000001', 'Here.', ident]]);
 });
 
 test('handoff: a reply is refused unless the contact is held by someone who can change the assistant and, on WhatsApp, wrote within the window', async (t) => {

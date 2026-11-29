@@ -30,6 +30,7 @@ import { waTemplatesSchema, createWaTemplates, readTemplate } from './wa-templat
 import { waListsSchema, createWaLists, readList } from './wa-lists.mjs';
 import { waCampaignsSchema, createWaCampaigns, readCampaign, CAMPAIGN_TICK_MS } from './wa-campaigns.mjs';
 import { waPanelApi, waPanelCatalog, withCoreTemplates } from './wa-panel.mjs';
+import { waNumbersSchema, createWaNumbers, readNumber } from './wa-numbers.mjs';
 import { productI18n } from '../../i18n.mjs';
 
 export const PUBLIC_WEB_PATHS = new Set([...WEB_PATHS, ...PUBLIC_AVATAR_PATHS]);
@@ -38,7 +39,7 @@ const LIMPEZA_MS = 6 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Joins the initDb schema list.
-export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); await pool.query(waListsSchema(S)); await pool.query(waCampaignsSchema(S)); };
+export const esquemaDoAtendimento = async ({ pool, S }) => { await pool.query(esquemaPublico(S)); await pool.query(promptSchema(S)); await pool.query(clientAreaSchema(S)); await pool.query(activitySchema(S)); await pool.query(panelSchema(S)); await pool.query(waTemplatesSchema(S)); await pool.query(waListsSchema(S)); await pool.query(waCampaignsSchema(S)); await pool.query(waNumbersSchema(S)); };
 
 export const agentePublicoDoNumero = (valor = process.env.PUBLIC_SUPPORT_AGENT) => {
   const id = String(valor || '').trim();
@@ -54,6 +55,10 @@ const agoraPorExtenso = () => new Date().toLocaleString('pt-BR', {
 // ganchos = plugin's atendimentoPublico port (script; see public-support.mjs).
 // Returns what the WhatsApp channel uses: atende() says whether support is on
 // for the number; turno({endereco,mensagem,imagens?}) → {text,saidas?,motivo?,userId,agentId}.
+// The assistant may answer extra numbers (wa-numbers.mjs): numbers() and number(id)
+// name them for the channel, and atende(id), turno({...,numero:id}) and
+// unavailableReply(id) speak of the number the message arrived on. numbersRefreshMs:
+// how often the registered numbers are read again; 0 turns it off.
 // A number has no key, so its photos reach the model only as the answer to the
 // assistant's request (imagesOnRequest; else motivo 'photo_not_requested').
 // Retention (deleting what's past retencao_dias) runs on its own every
@@ -75,7 +80,7 @@ const agoraPorExtenso = () => new Date().toLocaleString('pt-BR', {
 // the screen is the owner's alone; a panel account an area invited stays held to
 // it (account-scope.mjs) but reaches no assistant.
 export const clientAreasOn = (value = process.env.BRAMBIT_CLIENT_AREAS) => String(value ?? '').trim().toLowerCase() === 'on';
-export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages, creditStatus, ferramentas, ganchos = null, agenteDoNumero = () => agentePublicoDoNumero(), log = console, limpezaMs = LIMPEZA_MS, campaignTickMs = CAMPAIGN_TICK_MS,
+export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages, creditStatus, ferramentas, ganchos = null, agenteDoNumero = () => agentePublicoDoNumero(), log = console, limpezaMs = LIMPEZA_MS, campaignTickMs = CAMPAIGN_TICK_MS, numbersRefreshMs = undefined,
   rotas, send, fail, tooManyRequests, clientIp, signupOpen = null, enabled = publicSupportOn, avatar = null, accountScope = null, publicBase = () => '', clientAreas = clientAreasOn(), publicOnly = !ownerFeaturesOn }) {
   const store = createPublicoStore(pool, { S });
   const events = createEventsStore(pool, { S, log });
@@ -90,7 +95,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   const waCampaigns = createWaCampaigns(pool, { S, log, templates: waTemplates, lists: waLists, enabled: waEnabled, agentOfNumber: agenteDoNumero,
     send: (to, template) => sendWhatsAppTemplate(to, null, template) });
   if (campaignTickMs > 0) setInterval(waCampaigns.tick, campaignTickMs).unref?.();
-  const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, campaigns: waCampaigns, readCampaign });
+  const waNumbers = createWaNumbers(pool, { S, log, ...(numbersRefreshMs === undefined ? {} : { refreshMs: numbersRefreshMs }) });
+  const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, campaigns: waCampaigns, readCampaign, numbers: waNumbers, readNumber });
   const panelCatalog = () => {
     const i18n = productI18n();
     const core = waPanelCatalog({ enabled: waEnabled, agentOfNumber: agenteDoNumero, api: waApi,
@@ -140,7 +146,7 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
     registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available, prompts, defaultTexts: atendimento.defaultTexts, avatar: face || null, areas: clientAreas ? areas : null,
       metrics: createMetricsStore(pool, { S }), metricCards: atendimento.metricCards, metricHide: atendimento.metricHide, metricSegment: atendimento.metricSegment, contactProfiles: atendimento.contactProfiles,
       contactNames: atendimento.contactNames, activity, events, testContacts: createTestContactsStore(pool, { S }), panel, handoff: createHandoffStore(pool, { S }),
-      whatsappReply: { enabled: waEnabled, windowMs: WA_WINDOW_MS, send: sendWhatsAppPublicReply } });
+      whatsappReply: { enabled: waEnabled, windowMs: WA_WINDOW_MS, send: sendWhatsAppPublicReply, number: (phoneId, agentId) => waNumbers.sender(phoneId, agentId) } });
     if (clientAreas) registerClientAreaRoutes({ rotas, areas, send, fail, tooManyRequests, publicBase, log, activity });
     accountScope?.register(panelScope(areas));
     registerClickRoute({ rotas, events, send, log });
@@ -149,13 +155,16 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   }
   return {
     store, webStore, prompts, areas, events, limpar,
+    waNumbers,
     whatsapp: {
-      async atende() { const id = agenteDoNumero(); return !!id && (await available()) && !!(await store.agente(id))?.ativo; },
-      turno: ({ endereco, mensagem, imagens }) => atendimento.turno({ agentId: agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
-        ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
+      async atende(numero = null) { const id = numero ? waNumbers.agentOf(numero) : agenteDoNumero(); return !!id && (await available()) && !!(await store.agente(id))?.ativo; },
+      turno: ({ endereco, mensagem, imagens, numero = null }) => atendimento.turno({ agentId: numero ? waNumbers.agentOf(numero) : agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
+        waNumber: numero, ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
       // Whoever writes here is looking for the brand behind the number, not for
       // Brambit, so they never get the login message while support is off.
-      unavailableReply: () => (enabled && (agenteDoNumero() || publicOnly) ? RESPOSTA_INDISPONIVEL : null),
+      unavailableReply: (numero = null) => (enabled && (numero ? waNumbers.agentOf(numero) : agenteDoNumero() || publicOnly) ? RESPOSTA_INDISPONIVEL : null),
+      numbers: () => (waEnabled() ? waNumbers.ids() : []),
+      number: (phoneId) => (waEnabled() ? waNumbers.sender(phoneId) : null),
     },
   };
 }

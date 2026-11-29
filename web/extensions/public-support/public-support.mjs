@@ -108,6 +108,7 @@ export const esquemaPublico = (S) => `
  ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS avatar_max_sessions integer NOT NULL DEFAULT ${AVATAR_MAX_SESSIONS} CHECK (avatar_max_sessions BETWEEN 1 AND ${AVATAR_SESSIONS_MAX});
 ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS conversation_idle_minutes integer CHECK (conversation_idle_minutes BETWEEN 1 AND ${CONVERSATION_IDLE_MAX});
  ALTER TABLE ${S}.public_messages ADD COLUMN IF NOT EXISTS conversation integer NOT NULL DEFAULT 1;
+ ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS wa_number text;
 ${eventsSchema(S)}${testContactsSchema(S)}${handoffSchema(S)}`;
 
 const texto = (v, max) => String(v ?? '').replace(/\u0000/g, '').trim().slice(0, max);
@@ -185,16 +186,20 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return rows[0] || null;
     },
 
-    async contato(agentId, canal, endereco) {
+    // waNumber (WhatsApp only): the number the contact wrote to now, a registered
+    // extra number's id or null for the installation's (wa-numbers.mjs); it is where
+    // a person's reply to the contact leaves from. undefined leaves it as it is.
+    async contato(agentId, canal, endereco, { waNumber } = {}) {
       if (!CANAIS_PUBLICOS.includes(canal)) throw Error('canal público desconhecido: ' + canal);
       const end = texto(endereco, 200);
       if (!end) throw Error('contato sem endereço');
       const chave = chaveDoContato(canal, end);
+      const wrote = waNumber !== undefined;
       const { rows } = await pool.query(
-        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()
+        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco${wrote ? ', wa_number' : ''}) VALUES ($1, $2, $3, $4${wrote ? ', $5' : ''})
+         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()${wrote ? ', wa_number = EXCLUDED.wa_number' : ''}
          RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, ${heldNow()} AS held, (xmax = 0) AS novo`,
-        [agentId, canal, chave, encMaybe(end)]);
+        [agentId, canal, chave, encMaybe(end), ...(wrote ? [waNumber || null] : [])]);
       const r = rows[0];
       if (r.novo && canal === 'whatsapp') await markIfTest(pool, S, r.id, end);
       return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em, held: r.held };
@@ -812,7 +817,8 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // place of the text; the result then carries `heard`, its transcript. Without
   // listen (deps) the turn ends with motivo 'audio_off'. markVoice(transcript) is
   // what the model reads (the channel's voice note, voice-input.mjs).
-  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null }) {
+  // waNumber: see store.contato.
+  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber }) {
     const agente = await store.agente(agentId);
     if (!agente?.ativo) return { text: null, motivo: 'inativo' };
     if (audio && !listen) return { text: null, motivo: 'audio_off' };
@@ -822,7 +828,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     // The contact is read INSIDE the queue: an "erase my data" ahead of it deletes
     // the row, and the next turn starts on a new contact.
     return emFila(`${agentId}:${canal}:${texto(endereco, 200)}`, async () => {
-      const contato = await store.contato(agentId, canal, endereco);
+      const contato = await store.contato(agentId, canal, endereco, { waNumber });
       const ident = { userId: agente.user_id, agentId: agente.agent_id, contatoId: contato.id };
       const measured = (saidas) => measureLinks(events, linkBase(), { agentId: agente.agent_id, contactId: contato.id }, saidas, { keepUrl: canal === 'web' })
         .catch((e) => { log.error?.('[publico] measuring links failed:', e?.message ?? e); return saidas; });
