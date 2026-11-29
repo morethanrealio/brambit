@@ -27,33 +27,27 @@
 // Meta refusing the account, the template or the pace; an outcome that is not known;
 // several refusals in a row; too many messages failing after Meta took them; the extra
 // number it leaves through no longer being registered (never sent through another).
+//
+// The rules of the sending itself (who gets nothing, the WA_BROADCAST_LIVE gate, how
+// Meta's answer is read) are wa-sending.mjs's, shared with the automations.
 import { randomUUID } from 'node:crypto';
 import { decMaybe } from '../../vault.mjs';
-import { waPhoneVariants } from '../../wa-phone.mjs';
-import { chaveDoContato } from './public-support.mjs';
 import { templateVariables, renderTemplate, TEMPLATE_EXAMPLE_MAX } from './wa-templates.mjs';
-import { testPhones } from './public-support-test-contacts.mjs';
+import { createWaSending, broadcastLive } from './wa-sending.mjs';
+
+export { broadcastLive };
 
 export const CAMPAIGN_NAME_MAX = 80;
 export const CAMPAIGNS_MAX = 500; // per assistant
 export const CAMPAIGNS_LISTED = 50;
 export const CAMPAIGN_TICK_MS = 1000; // one message a second per campaign
 export const NOTE_DAYS = 7;
-const SEND_TIMEOUT_MS = 60_000;
 const STALE_MS = 5 * 60_000;
 const FAILURES_IN_A_ROW = 5;
 const CHECK_EVERY = 10, CHECK_LAST = 20, CHECK_FAILED = 10;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KINDS = ['first_name', 'text'];
 const TITLES = new Set(['dr', 'dra', 'sr', 'sra', 'srta', 'mr', 'mrs', 'ms', 'miss', 'prof']);
-// Meta's error codes that are about the account, the template or the pace, not about
-// the number the message was going to: the next number would be refused as well.
-const ACCOUNT_CODES = new Set([0, 3, 4, 10, 190, 368, 80007, 130429, 130497, 131005, 131016, 131031, 131042, 131045, 131048, 131057,
-  132000, 132001, 132005, 132007, 132012, 132015, 132016, 133010]);
-const accountCode = (code) => ACCOUNT_CODES.has(code) || (code >= 200 && code <= 299);
-
-export const broadcastLive = (value = process.env.WA_BROADCAST_LIVE) => String(value ?? '').trim().toLowerCase() === 'on';
-
 // Inside esquemaDoAtendimento, after the templates and the lists. One campaign at a
 // time per assistant (running or paused). wa_number = the id of the extra number it
 // leaves through (null = the installation's), number_label = that number's name then.
@@ -127,9 +121,15 @@ export function readCampaign(b = {}) {
   if (!UUID.test(String(b.listId ?? ''))) return { error: 'list_invalid' };
   const numberId = b.numberId == null || b.numberId === '' ? null : b.numberId;
   if (numberId && !UUID.test(String(numberId))) return { error: 'number_invalid' };
-  const variables = (Array.isArray(b.variables) ? b.variables : []).map((v) => ({ kind: v?.kind, value: oneLine(v?.value, TEMPLATE_EXAMPLE_MAX + 1) }));
-  if (variables.some((v) => !KINDS.includes(v.kind) || !v.value || v.value.length > TEMPLATE_EXAMPLE_MAX)) return { error: 'variables_invalid' };
+  const variables = readVariables(b.variables);
+  if (!variables) return { error: 'variables_invalid' };
   return { campaign: { name, templateId: b.templateId, listId: b.listId, numberId, variables } };
+}
+
+// The form's variables as they are stored ([{kind, value}]), or null when one is not valid.
+export function readVariables(raw) {
+  const variables = (Array.isArray(raw) ? raw : []).map((v) => ({ kind: v?.kind, value: oneLine(v?.value, TEMPLATE_EXAMPLE_MAX + 1) }));
+  return variables.some((v) => !KINDS.includes(v.kind) || !v.value || v.value.length > TEMPLATE_EXAMPLE_MAX) ? null : variables;
 }
 
 // The value of each variable for one person, in the body's order ({{1}} first).
@@ -141,10 +141,6 @@ const iso = (d) => (d ? new Date(d).toISOString() : null);
 const view = (r) => ({ id: r.id, name: r.name, templateName: r.template_name, language: r.template_language, body: r.template_body, listName: r.list_name,
   numberLabel: r.number_label ?? null, variables: r.variables ?? [], status: r.status, pauseReason: r.pause_reason ?? null, pauseDetail: r.pause_detail ?? null, total: r.total, live: !!r.live,
   createdBy: r.created_by_name ?? null, createdAt: iso(r.created_at), finishedAt: iso(r.finished_at) });
-// What is shown of an error of Meta's: its text without the path of the call, and with
-// any long run of digits (a number, an account) covered.
-const detailOf = (e) => String(e?.message ?? e ?? '').replace(/^wa [^:]*:\s*/, '').replace(/\d{8,}/g, '•••').slice(0, 300);
-
 // templates = createWaTemplates(), lists = createWaLists(); send(to, {name, lang, params},
 // from) → what Meta answered (sendWhatsAppTemplate, whatsapp.mjs), from = {phoneId, token}
 // of an extra number or null; enabled() = the channel is on; agentOfNumber() = the
@@ -152,30 +148,13 @@ const detailOf = (e) => String(e?.message ?? e ?? '').replace(/^wa [^:]*:\s*/, '
 // numbers = createWaNumbers() (without it, every campaign is the installation's
 // number's); account() = the WhatsApp Business account the templates are of.
 export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, send, enabled = () => true, agentOfNumber = () => null, live = broadcastLive,
-  numbers = null, account = () => process.env.WA_BUSINESS_ACCOUNT_ID, log = console, sendTimeoutMs = SEND_TIMEOUT_MS } = {}) {
+  numbers = null, account = () => process.env.WA_BUSINESS_ACCOUNT_ID, log = console, sendTimeoutMs = undefined } = {}) {
   const M = `${S}.public_wa_campaign_messages`, C = `${S}.public_wa_campaigns`;
-  const keysOf = (phones) => [...new Set(phones.flatMap((p) => waPhoneVariants(p)).map((p) => chaveDoContato('whatsapp', p)))];
+  const sending = createWaSending(pool, { S, send, live, numbers, account, ...(sendTimeoutMs === undefined ? {} : { sendTimeoutMs }) });
+  const { keysOf, testKeys, senders, chosen } = sending;
   // Per campaign, since the process started or the campaign was resumed.
   const streak = new Map(), sentCount = new Map();
   let busy = false;
-
-  const testKeys = async (agentId) => keysOf(await testPhones(pool, S, agentId));
-
-  // The extra numbers a campaign may leave through: the assistant's, without the ones
-  // registered under another account than the templates'.
-  async function senders(agentId) {
-    if (!numbers) return [];
-    const own = String(account() ?? '').trim();
-    return (await numbers.list(agentId)).filter((n) => !n.accountId || n.accountId === own);
-  }
-  // → {from: the number, or null for the installation's} or {error}.
-  async function chosen(agentId, numberId) {
-    if (!numberId) return { from: null };
-    const all = numbers ? await numbers.list(agentId) : [];
-    const from = all.find((n) => n.id === numberId);
-    if (!from) return { error: 'number_invalid' };
-    return (await senders(agentId)).some((n) => n.id === numberId) ? { from } : { error: 'number_account' };
-  }
 
   async function pause(id, reason, detail = null) {
     const { rowCount } = await pool.query(`UPDATE ${C} SET status = 'paused', pause_reason = $2, pause_detail = $3 WHERE id = $1 AND status = 'running'`, [id, reason, detail]);
@@ -212,9 +191,7 @@ export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, s
     }
     let from = null;
     if (c.wa_number) {
-      from = numbers?.sender(c.wa_number, c.agent_id) ?? null;
-      // The numbers are kept in memory: asked again before the campaign is held for it.
-      if (!from && numbers) { await numbers.load(); from = numbers.sender(c.wa_number, c.agent_id); }
+      from = await sending.sender(c.wa_number, c.agent_id);
       if (!from) {
         await pool.query(`UPDATE ${M} SET status = 'queued', claimed_at = NULL WHERE campaign_id = $1 AND phone_key = $2`, [c.id, m.phone_key]);
         await pause(c.id, 'number_gone', c.number_label);
@@ -226,45 +203,33 @@ export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, s
     catch (e) { log.error?.('[wa-campaigns] a number could not be read:', e?.message ?? e); }
     if (!phone) { await settle(c.id, m.phone_key, 'failed', { reason: 'unreadable' }); return true; }
     const keys = keysOf([phone]);
-    const { rows: [k] } = await pool.query(`SELECT coalesce(bool_or(bloqueado_em IS NOT NULL), false) AS blocked, coalesce(bool_or(parado_em IS NOT NULL), false) AS stopped
-      FROM ${S}.public_contacts WHERE agent_id = $1 AND canal = 'whatsapp' AND chave = ANY($2::text[])`, [c.agent_id, keys]);
-    if (k.stopped || k.blocked) { await settle(c.id, m.phone_key, 'skipped', { reason: k.stopped ? 'stopped' : 'blocked' }); return true; }
+    const held = await sending.held(c.agent_id, keys);
+    if (held) { await settle(c.id, m.phone_key, 'skipped', { reason: held }); return true; }
     const { rows: [twin] } = await pool.query(`SELECT 1 FROM ${M} WHERE campaign_id = $1 AND phone_key = ANY($2::text[]) AND phone_key <> $3
       AND status IN ('sending','sent','simulated','unknown') LIMIT 1`, [c.id, keys, m.phone_key]);
     if (twin) { await settle(c.id, m.phone_key, 'skipped', { reason: 'repeated' }); return true; }
-    if (!(c.live && live()) && !(await testKeys(c.agent_id)).some((key) => keys.includes(key))) { await settle(c.id, m.phone_key, 'simulated'); return true; }
+    if (!(await sending.reaches(c.agent_id, keys, c.live))) { await settle(c.id, m.phone_key, 'simulated'); return true; }
 
-    let answer, timer;
-    try {
-      answer = await Promise.race([
-        send(phone, { name: c.template_name, lang: c.template_language, params: campaignValues(c.variables ?? [], name) }, from),
-        new Promise((_, fail) => { timer = setTimeout(() => fail(new Error('no answer from Meta in time')), sendTimeoutMs); timer.unref?.(); }),
-      ]);
-    } catch (e) {
-      const code = Number.isInteger(e?.code) ? e.code : null, detail = detailOf(e);
-      if (e?.status === 429 || (e?.definitive && code != null && accountCode(code))) {
-        // Certainly not sent, and the next one would not be either: back to the queue.
-        await pool.query(`UPDATE ${M} SET status = 'queued', claimed_at = NULL WHERE campaign_id = $1 AND phone_key = $2`, [c.id, m.phone_key]);
-        await pause(c.id, 'refused', detail);
-      } else if (e?.definitive && code != null) {
-        await settle(c.id, m.phone_key, 'failed', { reason: 'refused', code, title: detail });
-        const n = (streak.get(c.id) ?? 0) + 1;
-        streak.set(c.id, n);
-        if (n >= FAILURES_IN_A_ROW) await pause(c.id, 'failures', detail);
-      } else {
-        await settle(c.id, m.phone_key, 'unknown');
-        await pause(c.id, 'uncertain', detail);
-      }
-      return true;
-    } finally { clearTimeout(timer); }
-    const wamid = typeof answer?.messages?.[0]?.id === 'string' ? answer.messages[0].id : null;
-    if (!wamid) {
-      await settle(c.id, m.phone_key, 'unknown');
-      await pause(c.id, 'uncertain');
+    const r = await sending.deliver(phone, { name: c.template_name, lang: c.template_language, params: campaignValues(c.variables ?? [], name) }, from);
+    if (r.outcome === 'refused') {
+      // Certainly not sent, and the next one would not be either: back to the queue.
+      await pool.query(`UPDATE ${M} SET status = 'queued', claimed_at = NULL WHERE campaign_id = $1 AND phone_key = $2`, [c.id, m.phone_key]);
+      await pause(c.id, 'refused', r.detail);
       return true;
     }
-    const waId = String(answer?.contacts?.[0]?.wa_id ?? '').replace(/\D/g, '');
-    await settle(c.id, m.phone_key, 'sent', { wamid, waKey: chaveDoContato('whatsapp', waId || phone) });
+    if (r.outcome === 'failed') {
+      await settle(c.id, m.phone_key, 'failed', { reason: 'refused', code: r.code, title: r.detail });
+      const n = (streak.get(c.id) ?? 0) + 1;
+      streak.set(c.id, n);
+      if (n >= FAILURES_IN_A_ROW) await pause(c.id, 'failures', r.detail);
+      return true;
+    }
+    if (r.outcome !== 'sent') {
+      await settle(c.id, m.phone_key, 'unknown');
+      await pause(c.id, 'uncertain', r.detail);
+      return true;
+    }
+    await settle(c.id, m.phone_key, 'sent', { wamid: r.wamid, waKey: r.waKey });
     streak.delete(c.id);
     const n = (sentCount.get(c.id) ?? 0) + 1;
     sentCount.set(c.id, n);
@@ -319,7 +284,7 @@ export function createWaCampaigns(pool, { S = 'mtr_harness', templates, lists, s
 
   return {
     tick,
-    live: () => !!live(),
+    live: sending.live,
 
     // What the form offers as the number a campaign leaves through → {numbers: [{id,
     // label}], sources: {[list source]: number id}}: the extra numbers that can send the
