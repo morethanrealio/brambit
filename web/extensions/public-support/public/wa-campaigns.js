@@ -1,6 +1,7 @@
 // The panel's WhatsApp item (extensions/public-support/wa-panel.mjs), drawn inside
 // /public-support as a panel template: message templates for the installation's number,
-// the lists of who a campaign goes to and the campaigns, one tab each.
+// the lists of who a campaign goes to, the campaigns and the extra numbers the assistant
+// answers, one tab each.
 // The page loads this script and calls mount(box, ctx); ctx.api({query, body}) talks to
 // the server side. Texts come from the page's wa_campaigns area (data-i18n-texts), all
 // keys starting with wa_. Everything is put on the page as text, never as HTML.
@@ -19,6 +20,7 @@
   var REPORT = ['queued', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped', 'simulated', 'unknown'];
   var KINDS = ['first_name', 'text'];
   var CAMPAIGN_POLL_MS = 5000, campaignsTimer = null;
+  var NUMBER_ERRORS = ['label_invalid', 'phone_id_invalid', 'account_invalid', 'token_invalid', 'own_number', 'too_many', 'number_taken', 'label_taken'];
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -552,11 +554,99 @@
     }, CAMPAIGN_POLL_MS);
   }
 
+  // The extra numbers this assistant answers (wa-numbers.mjs). A number's token is typed
+  // here and never comes back: the list says only whether the number has one of its own.
+  function mountNumbers(box, ctx) {
+    var t = window.pageText, lang = document.documentElement.lang || undefined;
+    var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
+    var errorText = function (e) {
+      if (e && e.code === 'meta_refused') return t('wa_number_error_meta_refused', { detail: (e.body && e.body.detail) || '' });
+      return e && NUMBER_ERRORS.indexOf(e.code) >= 0 ? t('wa_number_error_' + e.code) : t('wa_error_generic');
+    };
+    var state = { numbers: [] };
+
+    box.appendChild(el('h2', null, t('wa_numbers_title')));
+    box.appendChild(el('p', 'nota', t('wa_numbers_lead')));
+    var notice = el('div'), list = el('div'), formBox = el('div');
+    box.appendChild(notice); box.appendChild(list); box.appendChild(formBox);
+
+    function drawList() {
+      list.textContent = '';
+      if (!state.numbers.length) { list.appendChild(el('p', 'vazio', t('wa_numbers_none'))); return; }
+      var table = el('table', 'mtable'), head = el('tr'), body = el('tbody');
+      [t('wa_col_name'), t('wa_numbers_col_number'), t('wa_number_field_phone_id'), t('wa_numbers_col_account'), t('wa_numbers_col_token'), t('wa_col_created'), ''].forEach(function (h) { head.appendChild(el('th', null, h)); });
+      state.numbers.forEach(function (n) {
+        var tr = el('tr');
+        tr.appendChild(el('td', null, n.label));
+        var number = el('td', null, (n.display || '') + (n.verifiedName ? ' · ' + n.verifiedName : ''));
+        number.setAttribute('translate', 'no');
+        tr.appendChild(number);
+        tr.appendChild(el('td', null, n.phoneId));
+        tr.appendChild(el('td', null, n.accountId || ''));
+        tr.appendChild(el('td', null, t(n.ownToken ? 'wa_numbers_token_own' : 'wa_numbers_token_installation')));
+        tr.appendChild(el('td', null, when(n.createdAt) + (n.createdBy ? ' · ' + n.createdBy : '')));
+        var acts = el('td');
+        if (ctx.canEdit) {
+          acts.appendChild(button('btn danger', t('wa_template_delete'), function () {
+            if (!window.confirm(t('wa_number_delete_confirm', { name: n.label }))) return;
+            ctx.api({ query: { op: 'number-delete' }, body: JSON.stringify({ id: n.id }) }).then(load).catch(function (e) { window.alert(errorText(e)); });
+          }));
+        }
+        tr.appendChild(acts);
+        body.appendChild(tr);
+      });
+      var thead = el('thead'); thead.appendChild(head);
+      table.appendChild(thead); table.appendChild(body);
+      list.appendChild(table);
+    }
+
+    function drawForm() {
+      formBox.textContent = '';
+      if (!ctx.canEdit) return;
+      formBox.appendChild(el('h3', null, t('wa_number_new')));
+      var row = el('div', 'row'), a = el('div'), b = el('div');
+      row.appendChild(a); row.appendChild(b);
+      var label = field(a, t('wa_number_field_label'), input(40));
+      a.appendChild(el('p', 'nota', t('wa_number_field_label_help')));
+      var phoneId = field(b, t('wa_number_field_phone_id'), input(30));
+      phoneId.inputMode = 'numeric';
+      b.appendChild(el('p', 'nota', t('wa_number_field_phone_id_help')));
+      formBox.appendChild(row);
+      var row2 = el('div', 'row'), c = el('div'), d = el('div');
+      row2.appendChild(c); row2.appendChild(d);
+      var accountId = field(c, t('wa_number_field_account'), input(30));
+      accountId.inputMode = 'numeric';
+      var token = field(d, t('wa_number_field_token'), input(1000));
+      token.type = 'password'; token.autocomplete = 'new-password';
+      d.appendChild(el('p', 'nota', t('wa_number_field_token_help')));
+      formBox.appendChild(row2);
+      var acts = el('div', 'acoes'), msg = el('div', 'msg');
+      var send = button('btn primary', t('wa_number_create'), function () {
+        send.disabled = true; msg.className = 'msg'; msg.textContent = t('wa_number_creating');
+        ctx.api({ query: { op: 'number-create' }, body: JSON.stringify({ label: label.value, phoneId: phoneId.value, accountId: accountId.value, token: token.value }) }).then(function (j) {
+          return load().then(function () { notice.appendChild(el('div', 'msg ok', t('wa_number_created', { number: j.number.display || j.number.phoneId }))); });
+        }).catch(function (e) { msg.className = 'msg err'; msg.textContent = errorText(e); send.disabled = false; });
+      });
+      acts.appendChild(send);
+      formBox.appendChild(acts); formBox.appendChild(msg);
+    }
+
+    function load() {
+      return ctx.api({ query: { op: 'numbers' } }).then(function (j) {
+        state.numbers = j.numbers || [];
+        notice.textContent = '';
+        drawList(); drawForm();
+      });
+    }
+    list.appendChild(el('div', 'msg', t('wa_loading')));
+    load().catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
+  }
+
   // One tab per part; a part is drawn the first time its tab opens (again = each time).
   function mount(box, ctx) {
     var t = window.pageText, tabs = el('div', 'acoes topo'), parts = [];
     box.textContent = '';
-    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists], ['wa_tab_campaigns', mountCampaigns, true]].forEach(function (x) {
+    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists], ['wa_tab_campaigns', mountCampaigns, true], ['wa_tab_numbers', mountNumbers]].forEach(function (x) {
       var me = { view: el('div', 'off'), drawn: false };
       me.open = function () {
         parts.forEach(function (p) { p.view.classList.toggle('off', p !== me); p.button.className = p === me ? 'btn primary' : 'btn ghost'; });
