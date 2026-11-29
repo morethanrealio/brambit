@@ -12,6 +12,7 @@ const { createPublicoStore, createAtendimentoPublico } = await import('../web/ex
 const { waTemplatesSchema, createWaTemplates, readTemplate } = await import('../web/extensions/public-support/wa-templates.mjs');
 const { waListsSchema, createWaLists, readList } = await import('../web/extensions/public-support/wa-lists.mjs');
 const { waCampaignsSchema, createWaCampaigns, readCampaign, firstName, campaignValues } = await import('../web/extensions/public-support/wa-campaigns.mjs');
+const { waNumbersSchema, createWaNumbers, readNumber } = await import('../web/extensions/public-support/wa-numbers.mjs');
 const { waPanelApi } = await import('../web/extensions/public-support/wa-panel.mjs');
 const { sendWhatsAppTemplate } = await import('../web/whatsapp.mjs');
 
@@ -19,8 +20,11 @@ const ANA = '5511987654321', ANA_AT_META = '551187654321'; // the same mobile, a
 const BEA = '5521987654321', CAIO = '5531987654321', DUDA = '5541987654321';
 const refusal = (code, message = 'refused') => Object.assign(new Error(`wa 1/messages: (#${code}) ${message}`), { definitive: true, status: 400, code });
 
-// live = WA_BROADCAST_LIVE; meta(to, template) answers as Meta would, or throws.
-async function setup(t, { live = true, meta = null } = {}) {
+const ACCOUNT = '30003', SHOP = '20002', KIOSK = '20003', ABROAD = '20004';
+
+// live = WA_BROADCAST_LIVE; meta(to, template) answers as Meta would, or throws;
+// sources = the list sources a plugin would give, people = who each one lists.
+async function setup(t, { live = true, meta = null, sources = [], people = [] } = {}) {
   const db = new PGlite(); t.after(() => db.close());
   await db.exec(`CREATE SCHEMA mtr_harness;
     CREATE TABLE mtr_harness.users(id uuid PRIMARY KEY);
@@ -31,27 +35,28 @@ async function setup(t, { live = true, meta = null } = {}) {
   const [owner, agent, other] = [1, 2, 3].map(() => randomUUID());
   await db.query('INSERT INTO mtr_harness.users VALUES ($1)', [owner]);
   let queue = Promise.resolve();
-  const query = (sql, v) => (v ? db.query(sql, v) : db.exec(sql));
+  const query = async (sql, v) => (v ? db.query(sql, v) : (await db.exec(sql)).at(-1));
   const pool = { query, async connect() { const before = queue; let free; queue = new Promise((r) => { free = r; }); await before; return { query, release: free }; } };
   const store = createPublicoStore(pool); await store.init();
   for (const id of [agent, other]) {
     await db.query(`INSERT INTO mtr_harness.agents VALUES ($1,$2,'Lia',null,null,null,null)`, [id, owner]);
     await store.configurar(id, owner, { ativo: true });
   }
-  for (const schema of [waTemplatesSchema, waListsSchema, waCampaignsSchema, waCampaignsSchema]) await db.exec(schema('mtr_harness'));
+  for (const schema of [waTemplatesSchema, waListsSchema, waCampaignsSchema, waCampaignsSchema, waNumbersSchema]) await db.exec(schema('mtr_harness'));
   const quiet = { error() {}, warn() {} };
   const sent = [];
   let seq = 0;
-  const send = async (to, template) => {
-    sent.push({ to, ...template });
+  const send = async (to, template, from) => {
+    sent.push({ to, ...template, ...(from ? { from } : {}) });
     return meta ? meta(to, template) : { contacts: [{ wa_id: to === ANA ? ANA_AT_META : to }], messages: [{ id: `wamid.${++seq}` }] };
   };
   const status = { value: 'APPROVED' };
   const templates = createWaTemplates(pool, { log: quiet, meta: { ready: () => true, create: async (x) => ({ id: String(++seq), status: status.value, category: x.category }),
     status: async () => ({ status: status.value, category: null, rejectedReason: null }), remove: async () => {} } });
-  const lists = createWaLists(pool, { log: quiet });
-  const campaigns = createWaCampaigns(pool, { templates, lists, send, live: () => live, agentOfNumber: () => agent, log: quiet, sendTimeoutMs: 200 });
-  const api = waPanelApi({ templates, readTemplate, lists, readList, campaigns, readCampaign });
+  const lists = createWaLists(pool, { log: quiet, hooks: { sources: async () => sources, recipients: async () => people } });
+  const numbers = createWaNumbers(pool, { log: quiet, refreshMs: 0, meta: { read: async (phoneId) => ({ display: `+1 555 ${phoneId}`, verifiedName: null }) } });
+  const campaigns = createWaCampaigns(pool, { templates, lists, send, live: () => live, agentOfNumber: () => agent, numbers, account: () => ACCOUNT, log: quiet, sendTimeoutMs: 200 });
+  const api = waPanelApi({ templates, readTemplate, lists, readList, campaigns, readCampaign, numbers, readNumber });
   const ask = (method, op, body, { agentId = agent, query = {} } = {}) => api({ method, query: new URLSearchParams({ op, ...query }),
     body: body === undefined ? null : Buffer.from(JSON.stringify(body)), agentId, language: 'en', user: { id: owner, name: 'Olga' } });
   const template = async (body = 'Hi {{1}}, {{2}} is back in stock.', examples = ['Ana', 'the serum']) =>
@@ -65,7 +70,7 @@ async function setup(t, { live = true, meta = null } = {}) {
     return (await ask('GET', 'campaign', undefined, { query: { id } })).body;
   };
   const rows = async (id) => (await db.query('SELECT phone_key, phone, name, status, reason, wamid, error_code FROM mtr_harness.public_wa_campaign_messages WHERE campaign_id = $1 ORDER BY position', [id])).rows;
-  return { db, store, agent, other, ask, template, list, create, run, rows, sent, campaigns, status, quiet, VARIABLES };
+  return { db, store, agent, other, ask, template, list, create, run, rows, sent, campaigns, numbers, status, quiet, VARIABLES };
 }
 
 test('wa campaigns: the greeting takes a first name only when the list has one that reads as a name', () => {
@@ -75,7 +80,10 @@ test('wa campaigns: the greeting takes a first name only when the list has one t
   assert.deepEqual([campaignValues(variables, 'ANA SOUZA'), campaignValues(variables, null)], [['10%', 'Ana'], ['10%', 'there']]);
 
   const ok = { name: ' May  offer ', templateId: randomUUID(), listId: randomUUID(), variables: [{ kind: 'first_name', value: ' there ' }] };
-  assert.deepEqual(readCampaign(ok).campaign, { ...ok, name: 'May offer', variables: [{ kind: 'first_name', value: 'there' }] });
+  assert.deepEqual(readCampaign(ok).campaign, { ...ok, name: 'May offer', numberId: null, variables: [{ kind: 'first_name', value: 'there' }] });
+  const numberId = randomUUID();
+  assert.deepEqual([readCampaign({ ...ok, numberId }).campaign.numberId, readCampaign({ ...ok, numberId: '' }).campaign.numberId, readCampaign({ ...ok, numberId: '20002' }).error],
+    [numberId, null, 'number_invalid']);
   assert.equal(readCampaign({ ...ok, name: ' ' }).error, 'name_invalid');
   assert.equal(readCampaign({ ...ok, templateId: 'x' }).error, 'template_invalid');
   assert.equal(readCampaign({ ...ok, listId: null }).error, 'list_invalid');
@@ -241,4 +249,58 @@ test('wa campaigns: a campaign needs an approved template, a list with numbers, 
   const made = await create(templateId, listId);
   assert.equal((await ask('POST', 'list-delete', { id: listId })).body.ok, true);
   assert.deepEqual((await ask('GET', 'campaigns')).body.campaigns.map((c) => [c.status, c.left, c.handled, c.listName === made.body.campaign.listName]), [['running', 1, 0, true], ['cancelled', 0, 1, true]]);
+});
+
+test('wa campaigns: a campaign leaves through the extra number the form says, offered from the list source\'s, and stops when that number is gone', async (t) => {
+  const segments = [{ id: 'all', label: 'Everyone', count: 2 }];
+  const { db, agent, other, ask, template, list, create, run, rows, sent, numbers } = await setup(t, { sources: [{ id: 'north', label: 'North', segments }],
+    people: [{ phone: BEA, name: 'Bea' }, { phone: CAIO, name: 'Caio' }] });
+  const number = async (label, phoneId, more = {}, opts) => (await ask('POST', 'number-create', { label, phoneId, ...more }, opts)).body.number.id;
+  const shop = await number('Shop', SHOP, { accountId: ACCOUNT }), kiosk = await number('Kiosk', KIOSK);
+  const abroad = await number('Abroad', ABROAD, { accountId: '39999', token: 'abroad-token-' + 'x'.repeat(20) }), theirs = await number('Theirs', '20005', {}, { agentId: other });
+  const templateId = await template(), plain = await list(ANA);
+  const fromNorth = (await ask('POST', 'list-create', { name: 'North people', source: 'north', segments: ['all'] })).body.list.id;
+  await ask('POST', 'number-source-set', { source: 'north', numberId: shop });
+
+  // The form: the numbers that can send the installation's templates (not the other account's, not another assistant's), and each source's.
+  assert.deepEqual((await ask('GET', 'campaign-senders')).body, { numbers: [{ id: shop, label: 'Shop' }, { id: kiosk, label: 'Kiosk' }], sources: { north: shop } });
+  assert.deepEqual((await ask('GET', 'campaign-senders', undefined, { agentId: other })).body, { numbers: [{ id: theirs, label: 'Theirs' }], sources: {} });
+  const preview = async (query) => { const r = await ask('GET', 'campaign-preview', undefined, { query: { template: templateId, list: fromNorth, ...query } }); return r.body.error ?? r.body.number; };
+  assert.deepEqual([await preview({}), await preview({ number: shop }), await preview({ number: abroad }), await preview({ number: theirs }), await preview({ number: 'x' })],
+    [null, { id: shop, label: 'Shop' }, 'number_account', 'number_invalid', 'bad_request']);
+  assert.deepEqual([(await create(templateId, fromNorth, { numberId: abroad })).body.error, (await create(templateId, fromNorth, { numberId: theirs })).body.error,
+    (await create(templateId, fromNorth, { numberId: 'x' })).body.error], ['number_account', 'number_invalid', 'number_invalid']);
+  assert.equal((await ask('GET', 'campaigns')).body.campaigns.length, 0);
+
+  // Through the extra number: every message carries it; its id stays out of what the screen gets.
+  const made = await create(templateId, fromNorth, { numberId: shop });
+  assert.equal(made.body.campaign.numberLabel, 'Shop');
+  assert.ok(!JSON.stringify(made.body).includes(SHOP));
+  const id = made.body.campaign.id;
+  await run(id, 1);
+  assert.deepEqual(sent.map((s) => [s.to, s.from]), [[BEA, { phoneId: SHOP, token: null }]]);
+  // The number is removed meanwhile: the campaign is held with the row back in the queue, and nothing leaves through another number.
+  await ask('POST', 'number-delete', { id: shop });
+  let { campaign, report } = await run(id, 3);
+  assert.deepEqual([campaign.status, campaign.pauseReason, campaign.pauseDetail, report.queued, report.sent, sent.length], ['paused', 'number_gone', 'Shop', 1, 1, 1]);
+  assert.deepEqual((await rows(id)).map((r) => r.status), ['sent', 'queued']);
+  await ask('POST', 'campaign-resume', { id });
+  assert.equal((await run(id, 2)).campaign.pauseReason, 'number_gone');
+  assert.equal(sent.length, 1);
+  // Registered again under the same id, a resume goes on through it.
+  await number('Shop again', SHOP);
+  await ask('POST', 'campaign-resume', { id });
+  ({ campaign, report } = await run(id));
+  assert.deepEqual([campaign.status, campaign.numberLabel, report.sent, sent[1].to, sent[1].from.phoneId], ['done', 'Shop', 2, CAIO, SHOP]);
+
+  // Without a number in the form it is the installation's, whatever the list's source was given; a number the memory missed is looked up before a hold.
+  const own = (await create(templateId, plain)).body.campaign;
+  assert.equal(own.numberLabel, null);
+  await run(own.id);
+  assert.deepEqual([sent[2].to, sent[2].from], [ANA, undefined]);
+  await db.query(`INSERT INTO mtr_harness.public_wa_numbers (agent_id, phone_id, label) VALUES ($1, '20006', 'Late')`, [agent]);
+  const late = (await ask('GET', 'numbers')).body.numbers.find((n) => n.label === 'Late').id;
+  assert.equal(numbers.sender('20006'), null);
+  const last = (await create(templateId, plain, { numberId: late })).body.campaign.id;
+  assert.deepEqual([(await run(last)).campaign.status, sent[3].from.phoneId], ['done', '20006']);
 });

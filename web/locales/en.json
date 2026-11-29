@@ -1528,7 +1528,13 @@
     "wa_number_sources_title": "Number of each source",
     "wa_number_sources_lead": "A campaign to a list that comes from one of these sources leaves through the number chosen here, unless another one is picked when the campaign is created. Several sources may share a number.",
     "wa_number_main": "Main number",
-    "wa_number_source_saved": "Saved: {source} uses {number}."
+    "wa_number_source_saved": "Saved: {source} uses {number}.",
+    "wa_campaign_field_number": "Send from",
+    "wa_review_number": "It leaves through: {number}.",
+    "wa_report_number": "Sent from: {number}",
+    "wa_campaign_error_number_invalid": "This number is no longer registered. Choose another.",
+    "wa_campaign_error_number_account": "This number is registered under another WhatsApp Business account, which does not have these templates. Choose another.",
+    "wa_campaign_paused_number_gone": "Paused: the number this campaign leaves through ({detail}) is no longer registered. Nobody was skipped and nothing went out through another number. Register it again on the Numbers tab and resume, or end the campaign."
   },
   "index_page": {
     "auth": {

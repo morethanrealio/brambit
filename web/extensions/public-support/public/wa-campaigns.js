@@ -14,9 +14,10 @@
   var BODY_MAX = 1024, POLL_MS = 30000;
   var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
   var UPLOAD = 'upload';
-  var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state'];
+  var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state',
+    'number_invalid', 'number_account'];
   var CAMPAIGN_STATUSES = ['running', 'paused', 'done', 'cancelled'];
-  var PAUSE_REASONS = ['manual', 'refused', 'failures', 'uncertain', 'delivery_failures'];
+  var PAUSE_REASONS = ['manual', 'refused', 'failures', 'uncertain', 'delivery_failures', 'number_gone'];
   var REPORT = ['queued', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped', 'simulated', 'unknown'];
   var KINDS = ['first_name', 'text'];
   var CAMPAIGN_POLL_MS = 5000, campaignsTimer = null;
@@ -348,7 +349,7 @@
     var count = function (n) { return Number(n || 0).toLocaleString(lang); };
     var errorText = function (e) { return e && CAMPAIGN_ERRORS.indexOf(e.code) >= 0 ? t('wa_campaign_error_' + e.code) : t('wa_error_generic'); };
     var active = function (c) { return c.status === 'running' || c.status === 'paused'; };
-    var state = { campaigns: [], live: false, templates: [], lists: [] }, open = {}, reports = {}, busy = false;
+    var state = { campaigns: [], live: false, templates: [], lists: [], senders: { numbers: [], sources: {} } }, open = {}, reports = {}, busy = false;
 
     clearInterval(campaignsTimer);
     box.textContent = '';
@@ -368,6 +369,7 @@
       var r = reports[c.id];
       cell.textContent = '';
       if (c.status === 'paused' && PAUSE_REASONS.indexOf(c.pauseReason) >= 0) cell.appendChild(el('div', 'msg err', t('wa_campaign_paused_' + c.pauseReason, { detail: c.pauseDetail || '' }).trim()));
+      if (c.numberLabel) cell.appendChild(el('p', 'nota', t('wa_report_number', { number: c.numberLabel })));
       if (!r) { cell.appendChild(el('div', 'msg', t('wa_loading'))); return; }
       var table = el('table', 'mtable'), body = el('tbody');
       REPORT.forEach(function (k) {
@@ -455,6 +457,21 @@
         var x = state.lists.filter(function (y) { return y.id === id; })[0];
         return t('wa_list_segment_count', { label: x.name, count: count(x.total) });
       }));
+      // With extra numbers: the one the campaign leaves through, starting from the one the
+      // list's source was given ('' = the installation's).
+      var extras = state.senders.numbers, number = null;
+      var numberLabel = function (id) { return id ? extras.filter(function (n) { return n.id === id; })[0].label : t('wa_number_main'); };
+      if (extras.length) {
+        var d = el('div');
+        row.appendChild(d);
+        number = field(d, t('wa_campaign_field_number'), select([''].concat(extras.map(function (n) { return n.id; })), numberLabel));
+        var suggest = function () {
+          var x = state.lists.filter(function (y) { return y.id === chosenList.value; })[0];
+          number.value = (x && state.senders.sources[x.source]) || '';
+        };
+        chosenList.addEventListener('change', suggest);
+        suggest();
+      }
       formBox.appendChild(row);
       var vars = el('div'), acts = el('div', 'acoes'), msg = el('div', 'msg'), review = el('div'), pairs = [];
       formBox.appendChild(vars);
@@ -478,9 +495,9 @@
         clear();
       };
       template.addEventListener('change', drawVariables);
-      [name, chosenList].forEach(function (i) { i.addEventListener('input', clear); });
+      [name, chosenList].concat(number ? [number] : []).forEach(function (i) { i.addEventListener('input', clear); });
       var read = function () {
-        return { name: name.value.trim(), templateId: template.value, listId: chosenList.value,
+        return { name: name.value.trim(), templateId: template.value, listId: chosenList.value, numberId: (number && number.value) || null,
           variables: pairs.map(function (p) { return { kind: p.kind.value, value: p.value.value.trim() }; }) };
       };
       var fail = function (text) { msg.className = 'msg err'; msg.textContent = text; };
@@ -489,7 +506,9 @@
         clear();
         if (!f.name) return fail(t('wa_campaign_error_name_invalid'));
         if (f.variables.some(function (v) { return !v.value; })) return fail(t('wa_campaign_error_variables_invalid'));
-        ctx.api({ query: { op: 'campaign-preview', template: f.templateId, list: f.listId } }).then(function (p) { drawReview(f, p); }).catch(function (e) { fail(errorText(e)); });
+        var query = { op: 'campaign-preview', template: f.templateId, list: f.listId };
+        if (f.numberId) query.number = f.numberId;
+        ctx.api({ query: query }).then(function (p) { drawReview(f, p); }).catch(function (e) { fail(errorText(e)); });
       }));
       // What will happen, in numbers, and the message as someone without a name in the list reads it.
       var drawReview = function (f, p) {
@@ -497,6 +516,7 @@
         review.textContent = '';
         review.appendChild(el('h3', null, t('wa_review_title')));
         review.appendChild(el('p', null, t('wa_review_total', { total: count(total), list: p.list.name })));
+        if (extras.length) review.appendChild(el('p', null, t('wa_review_number', { number: p.number ? p.number.label : t('wa_number_main') })));
         if (p.stopped) review.appendChild(el('p', null, t('wa_review_stopped', { stopped: count(p.stopped) })));
         if (f.variables.some(function (v) { return v.kind === 'first_name'; })) review.appendChild(el('p', null, t('wa_review_named', { named: count(p.named), total: count(total) })));
         review.appendChild(el('div', 'warn', p.live ? t('wa_review_live', { count: count(total - p.stopped) }) : t('wa_review_test', { test: count(p.test), rest: count(total - p.test) })));
@@ -544,8 +564,10 @@
       });
     }
     list.appendChild(el('div', 'msg', t('wa_loading')));
-    Promise.all([ctx.api({ query: { op: 'templates' } }), ctx.api({ query: { op: 'lists' } })]).then(function (j) {
+    Promise.all([ctx.api({ query: { op: 'templates' } }), ctx.api({ query: { op: 'lists' } }),
+      ctx.api({ query: { op: 'campaign-senders' } }).catch(function () { return {}; })]).then(function (j) {
       state.templates = j[0].templates || []; state.lists = j[1].lists || [];
+      state.senders = { numbers: (j[2] && j[2].numbers) || [], sources: (j[2] && j[2].sources) || {} };
       return load();
     }).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
     campaignsTimer = setInterval(function () {

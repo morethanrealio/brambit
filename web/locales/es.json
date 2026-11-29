@@ -1528,7 +1528,13 @@
     "wa_number_sources_title": "Número de cada origen",
     "wa_number_sources_lead": "La campaña para una lista que viene de uno de estos orígenes sale por el número elegido aquí, a menos que se elija otro al crear la campaña. Varios orígenes pueden usar el mismo número.",
     "wa_number_main": "Número principal",
-    "wa_number_source_saved": "Guardado: {source} usa {number}."
+    "wa_number_source_saved": "Guardado: {source} usa {number}.",
+    "wa_campaign_field_number": "Enviar desde",
+    "wa_review_number": "Sale por el número: {number}.",
+    "wa_report_number": "Enviado desde: {number}",
+    "wa_campaign_error_number_invalid": "Este número ya no está registrado. Elige otro.",
+    "wa_campaign_error_number_account": "Este número está registrado en otra cuenta de WhatsApp Business, que no tiene estas plantillas. Elige otro.",
+    "wa_campaign_paused_number_gone": "En pausa: el número por el que sale esta campaña ({detail}) ya no está registrado. Nadie fue omitido y nada salió por otro número. Regístralo de nuevo en la pestaña Números y reanuda, o cierra la campaña."
   },
   "index_page": {
     "auth": {

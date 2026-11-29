@@ -10,7 +10,7 @@
 import { defaultTimezone } from '../../locale.mjs';
 import { randomUUID } from 'node:crypto';
 import { sttEnabled, audioForUse, transcribeAudio } from '../../media.mjs';
-import { waEnabled, sendWhatsAppPublicReply, sendWhatsAppTemplate, WA_WINDOW_MS } from '../../whatsapp.mjs';
+import { waEnabled, sendWhatsAppPublicReply, sendWhatsAppTemplate, withWaNumber, WA_WINDOW_MS } from '../../whatsapp.mjs';
 import { markVoiceInput } from '../../voice-input.mjs';
 import { createPublicoStore, createAtendimentoPublico, esquemaPublico, RESPOSTA_INDISPONIVEL } from './public-support.mjs';
 import { registrarRotasDoDono } from './public-support-owner.mjs';
@@ -92,10 +92,10 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   // assistant; a plugin catalog that fails leaves it standing.
   const waTemplates = createWaTemplates(pool, { S, log });
   const waLists = createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, phone: ganchos?.waListPhone } });
-  const waCampaigns = createWaCampaigns(pool, { S, log, templates: waTemplates, lists: waLists, enabled: waEnabled, agentOfNumber: agenteDoNumero,
-    send: (to, template) => sendWhatsAppTemplate(to, null, template) });
-  if (campaignTickMs > 0) setInterval(waCampaigns.tick, campaignTickMs).unref?.();
   const waNumbers = createWaNumbers(pool, { S, log, ...(numbersRefreshMs === undefined ? {} : { refreshMs: numbersRefreshMs }) });
+  const waCampaigns = createWaCampaigns(pool, { S, log, templates: waTemplates, lists: waLists, enabled: waEnabled, agentOfNumber: agenteDoNumero, numbers: waNumbers,
+    send: (to, template, from) => withWaNumber(from, () => sendWhatsAppTemplate(to, null, template)) });
+  if (campaignTickMs > 0) setInterval(waCampaigns.tick, campaignTickMs).unref?.();
   const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, campaigns: waCampaigns, readCampaign, numbers: waNumbers, readNumber });
   const panelCatalog = () => {
     const i18n = productI18n();

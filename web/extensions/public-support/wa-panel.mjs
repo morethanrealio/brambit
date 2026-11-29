@@ -70,9 +70,12 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       const r = uuid(query.get('id')) ? await campaigns.get(agentId, query.get('id')) : null;
       return r ? { body: r } : missing;
     };
+    // The extra numbers a campaign may leave through, and the one each list source was given.
+    get['campaign-senders'] = async ({ agentId }) => ({ body: await campaigns.senders(agentId) });
     get['campaign-preview'] = async ({ agentId, query }) => {
-      if (!uuid(query.get('template')) || !uuid(query.get('list'))) return bad('bad_request');
-      const r = await campaigns.preview(agentId, query.get('template'), query.get('list'));
+      const number = query.get('number') || null;
+      if (!uuid(query.get('template')) || !uuid(query.get('list')) || (number && !uuid(number))) return bad('bad_request');
+      const r = await campaigns.preview(agentId, query.get('template'), query.get('list'), number);
       return r.error ? { status: 409, body: r } : { body: r };
     };
     post['campaign-create'] = async ({ agentId, user }, b) => {
