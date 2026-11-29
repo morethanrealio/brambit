@@ -73,11 +73,26 @@ export function pendingFromGraphConversation(conversationId, list, owner) {
 
 // Collects verdicts into the run's result fields: pending items (most recent
 // first), and how many conversations were examined and left out as answered.
-export function collectPending(verdicts) {
+//
+// `reported` = { since, threads } is what an earlier run already told the owner
+// (threads: conversation id -> id of its last message then). With it each
+// pending item is marked `change`: 'new' (not in that report), 'updated' (a
+// message arrived since) or 'kept' (as reported), and `answeredSince` lists the
+// reported conversations the owner answered meanwhile.
+export function collectPending(verdicts, reported = null) {
   const items = verdicts.filter((v) => v?.status === 'pending').map((v) => v.item).sort((a, b) => (b.ts || 0) - (a.ts || 0));
   const answered = verdicts.filter((v) => v?.status === 'answered').map((v) => v.item);
-  return { items, answered, examined: verdicts.filter(Boolean).length };
+  const pending = { examined: verdicts.filter(Boolean).length, answered };
+  if (reported) {
+    const seen = reported.threads || {};
+    for (const m of items) m.change = !Object.hasOwn(seen, m.threadId) ? 'new' : seen[m.threadId] === m.id ? 'kept' : 'updated';
+    Object.assign(pending, { since: reported.since, answeredSince: answered.filter((m) => Object.hasOwn(seen, m.threadId)) });
+  }
+  return { items, pending };
 }
+
+// What a run leaves for the next one: conversation id -> id of its last message.
+export const pendingSnapshot = (items) => Object.fromEntries(items.map((m) => [m.threadId, m.id]));
 
 const DAY = 86400000;
 // "since 3 days ago" for the model, computed here so it does no date arithmetic.

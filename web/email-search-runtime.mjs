@@ -142,6 +142,9 @@ async function runGmail(c, deps) {
 // Awaiting reply: the same query, by conversation. Each conversation is opened
 // (headers and labels only) and kept when the owner did not write last; the
 // body is read only for the first pending ones.
+// The body is read for the first pending conversations; in a follow-up run, only
+// for the ones that changed since the report (the others are not described again).
+const bodyTargets = (items, bodyLimit) => items.filter((m) => m.change !== 'kept').slice(0, bodyLimit);
 const THREAD_HEADERS = ['From', 'To', 'Cc', 'Subject', 'Date'].map((h) => `metadataHeaders=${h}`).join('&');
 async function runGmailPending(c, deps) {
   const { token, fetchImpl, bodyLimit } = deps;
@@ -152,15 +155,15 @@ async function runGmailPending(c, deps) {
     try { return pendingFromGmailThread(await getJson(fetchImpl, token, `${GMAIL}/threads/${id}?format=metadata&${THREAD_HEADERS}`)); }
     catch (e) { errors.push(`${id}: ${e.message}`); return null; }
   });
-  const { items, answered, examined } = collectPending(verdicts);
-  await mapLimit(items.slice(0, bodyLimit), CONCURRENCY, async (item) => {
+  const { items, pending } = collectPending(verdicts, deps.reported);
+  await mapLimit(bodyTargets(items, bodyLimit), CONCURRENCY, async (item) => {
     try {
       const m = await getJson(fetchImpl, token, `${GMAIL}/messages/${item.id}?format=full`);
       Object.assign(item, readGmailBody(m.payload, { maxChars: deps.bodyChars }));
       item.attachments = collectAttachments(m.payload).map((a) => a.filename).filter(Boolean);
     } catch (e) { errors.push(`${item.id}: ${e.message}`); }
   });
-  return { provider: 'gmail', query, total: items.length, pages, truncated, items, errors, pending: { examined, answered } };
+  return { provider: 'gmail', query, total: items.length, pages, truncated, items, errors, pending };
 }
 
 // ---- Outlook / Graph ----
@@ -262,12 +265,12 @@ async function runGraphPending(c, deps) {
       return pendingFromGraphConversation(id, list, owner);
     } catch (e) { errors.push(`${id}: ${e.message}`); return null; }
   });
-  const { items, answered, examined } = collectPending(verdicts);
-  await mapLimit(items.slice(0, bodyLimit), CONCURRENCY, async (item) => {
+  const { items, pending } = collectPending(verdicts, deps.reported);
+  await mapLimit(bodyTargets(items, bodyLimit), CONCURRENCY, async (item) => {
     try { await readGraphBody(item, deps); }
     catch (e) { errors.push(`${item.id}: ${e.message}`); }
   });
-  return { provider: 'outlook', query, total: items.length, pages, truncated, items, errors, pending: { examined, answered } };
+  return { provider: 'outlook', query, total: items.length, pages, truncated, items, errors, pending };
 }
 
 // ---- entrada ----
@@ -283,6 +286,7 @@ export async function executeEmailSearch(c, deps = {}) {
     bodyLimit: deps.bodyLimit ?? EMAIL_SEARCH_BODY_LIMIT,
     bodyChars: deps.bodyChars ?? EMAIL_SEARCH_BODY_CHARS,
     now: deps.now || new Date(),
+    reported: c.awaitingReply ? deps.reported || null : null,
   };
   if (typeof d.token !== 'function') throw new Error('executeEmailSearch: token deve ser função.');
   const t0 = Date.now();
@@ -299,22 +303,38 @@ export async function executeEmailSearch(c, deps = {}) {
 // Block that goes into the routine's frame. The model only works with this.
 // Awaiting-reply mode of the block: the list is of conversations, and who still
 // owes a reply was already settled by the platform.
-function pendingPromptBlock(r, { now = new Date() } = {}) {
+//
+// Follow-up run (r.pending.since, from the memory between runs): the owner
+// already got the whole list in an earlier report, so only what changed since
+// goes in detail; what stays as reported is one line each, to be counted and
+// not described again.
+const hourMinute = (date, tz) => {
+  const fmt = (timeZone) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone }).format(new Date(date));
+  try { return fmt(tz || undefined); } catch { return fmt('UTC') + ' UTC'; }
+};
+function pendingPromptBlock(r, { now = new Date(), tz } = {}) {
   const conta = r.account ? ` (account ${r.account})` : '';
   const prov = r.provider === 'outlook' ? 'Outlook' : 'Gmail';
   const days = `last ${r.days} day${r.days === 1 ? '' : 's'}`;
-  const { examined, answered } = r.pending;
+  const { examined, answered, since, answeredSince = [] } = r.pending;
+  const changed = since ? r.items.filter((m) => m.change !== 'kept') : r.items;
+  const kept = since ? r.items.filter((m) => m.change === 'kept') : [];
+  const at = since ? hourMinute(since, tz) : '';
   const lines = [];
   lines.push('[BUSCA DE E-MAIL EXECUTADA PELA PLATAFORMA]');
   lines.push(`The platform already queried ${prov}${conta} with the exact query: ${r.query}`);
   lines.push(`Window: ${days}. The platform opened each of the ${examined} conversation${examined === 1 ? '' : 's'} found${r.truncated ? ` (list cut at the cap of ${EMAIL_SEARCH_CAP}; the most recent ones are here)` : ' (complete list, paginated to the end)'} and checked who wrote last: ${answered.length} already ha${answered.length === 1 ? 's' : 've'} the owner's reply as the last message and ${answered.length === 1 ? 'was' : 'were'} left out; ${r.total} still wait${r.total === 1 ? 's' : ''} for the owner's reply.`);
+  if (since) lines.push(`FOLLOW-UP RUN: the owner already received the whole list of pending conversations today, in the report of ${at} (the owner's local time). Since that report: ${changed.length} new or with a new message, ${kept.length} still pending exactly as reported, ${answeredSince.length} answered by the owner.`);
   if (r.errors.length) lines.push(`${r.errors.length} conversation(s) or message(s) did not open and were left out.`);
   lines.push('Rules: do NOT redo the search, do NOT search email with any tool and do NOT say you are going to search; for emails, work ONLY with the list below. Who still owes a reply is ALREADY decided by the platform: every conversation below has no reply from the owner after its last message, read or unread (read does not mean answered), so do not re-check it and do not open the conversations. Whether a conversation actually needs a reply (a person waiting for an answer does; a newsletter or an automatic notification does not) is your judgment, by what the routine asks. Cite sender, subject and how long it has been waiting when relevant. Do not make up content that is not in the snippet/body. If the routine also asks for other sources (a spreadsheet, a file, the calendar), use your tools for them as usual.');
+  if (since) lines.push(`This report covers only what CHANGED since ${at}: do what the routine asks with the conversations under NEW OR UPDATED, and say which ones the owner answered since. Do NOT describe again the conversations under STILL PENDING: the owner already read about them in the report of ${at}; say how many remain and name, at most, the ones the routine treats as a priority.`);
+  // A search routine always shows signs of life (see emailSearchPromptBlock).
   if (r.total === 0) lines.push(`The list is EMPTY. Say in ONE sentence that the check was done (${prov}, ${days}) and no conversation is waiting for the owner's reply, and still do the rest the routine asks from its other sources. NEVER reply [ROTINA_SEM_NOVIDADES] nor stay silent, even if the routine asks for it: with no message, the person thinks the routine failed.`);
+  else if (since && !changed.length && !answeredSince.length) lines.push(`NOTHING changed since ${at}. Say so in ONE sentence, with how many conversations remain pending, and still do the rest the routine asks from its other sources. NEVER reply [ROTINA_SEM_NOVIDADES] nor stay silent, even if the routine asks for it: with no message, the person thinks the routine failed.`);
   else lines.push('If no conversation in the list needs a reply by what the routine asks, say so in ONE sentence (what was checked and that nothing needs an answer). NEVER reply [ROTINA_SEM_NOVIDADES] nor stay silent, even if the routine asks for it.');
-  lines.push('--- CONVERSATIONS AWAITING REPLY (most recent first) ---');
-  r.items.forEach((m, i) => {
-    const notes = [waitingLabel(m.waitingSince, now), m.messages > 1 ? `conversation with ${m.messages} messages` : '', m.ownerReplied ? 'the owner replied earlier in it' : '', m.draft ? 'reply in draft, not sent' : '', m.unread ? 'unread' : '', m.attachments.length ? `attachments: ${m.attachments.join(', ')}` : ''].filter(Boolean);
+  lines.push(since ? `--- NEW OR UPDATED SINCE ${at} (most recent first) ---` : '--- CONVERSATIONS AWAITING REPLY (most recent first) ---');
+  changed.forEach((m, i) => {
+    const notes = [m.change === 'new' ? 'new since the last report' : m.change === 'updated' ? 'new message since the last report' : '', waitingLabel(m.waitingSince, now), m.messages > 1 ? `conversation with ${m.messages} messages` : '', m.ownerReplied ? 'the owner replied earlier in it' : '', m.draft ? 'reply in draft, not sent' : '', m.unread ? 'unread' : '', m.attachments.length ? `attachments: ${m.attachments.join(', ')}` : ''].filter(Boolean);
     lines.push(`${i + 1}. From: ${m.from || '?'} | To: ${m.to || '?'}${m.cc ? ` | Cc: ${m.cc}` : ''} | Subject: ${m.subject || '(no subject)'} | Date: ${m.date || '?'}${notes.length ? ` | ${notes.join(' | ')}` : ''}`);
     if (m.link) lines.push(`   Link: ${m.link}`);
     if (m.snippet) lines.push(`   Snippet: ${m.snippet}`);
@@ -323,13 +343,21 @@ function pendingPromptBlock(r, { now = new Date() } = {}) {
     if (m.links_truncated) lines.push('   The list of links was also limited.');
     if (m.body) lines.push(`   Body: ${m.body.replace(/\n/g, '\n   ')}`);
   });
-  if (!r.items.length) lines.push('(none)');
+  if (!changed.length) lines.push('(none)');
+  if (since) {
+    lines.push(`--- STILL PENDING, ALREADY REPORTED AT ${at} (do not describe again) ---`);
+    kept.forEach((m) => lines.push(`- From: ${m.from || '?'} | Subject: ${m.subject || '(no subject)'}${waitingLabel(m.waitingSince, now) ? ` | ${waitingLabel(m.waitingSince, now)}` : ''}`));
+    if (!kept.length) lines.push('(none)');
+    lines.push(`--- ANSWERED BY THE OWNER SINCE ${at} ---`);
+    answeredSince.forEach((m) => lines.push(`- From: ${m.from || '?'} | Subject: ${m.subject || '(no subject)'}`));
+    if (!answeredSince.length) lines.push('(none)');
+  }
   lines.push('--- FIM DOS E-MAILS ---');
   return lines.join('\n');
 }
 
-export function emailSearchPromptBlock(c, r, { language = 'pt-BR', now } = {}) {
-  if (r.pending) return pendingPromptBlock(r, { now });
+export function emailSearchPromptBlock(c, r, { language = 'pt-BR', now, tz } = {}) {
+  if (r.pending) return pendingPromptBlock(r, { now, tz });
   const conta = r.account ? ` (account ${r.account})` : '';
   const prov = r.provider === 'outlook' ? 'Outlook' : 'Gmail';
   const lines = [];

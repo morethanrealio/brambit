@@ -125,6 +125,19 @@ new kind of routine with structured parameters goes in that list):
   compare, like `execution`: a new key the platform writes by itself needs the
   same two things.
 
+An e-mail search routine (`email_search` in the routine's config) is run by the
+platform before the model, which only gets the list as a block of the frame
+(`web/email-search-runtime.mjs`). With `awaitingReply` the platform reads each
+conversation whole and keeps only those whose last message is not the owner's
+(`web/email-search-pending.mjs`): who owes a reply is never the model's call.
+`web/email-search-routine.mjs` remembers what the last scheduled run reported
+(table from `migrations/2026-11-29-email-pending-state.sql`; only conversation
+and message ids, per person and search, so routines repeating one search during
+the day continue one another). The first scheduled run of the person's day gets
+the whole list, the next ones only what changed, and a run becomes the last
+report only when it ends with a whole text. Without the table every run gets the
+whole list.
+
 ## Overview of the person's other conversations
 
 Every turn with an owner gets one line per other conversation of the last days

@@ -223,13 +223,13 @@ await test('emailSearchPromptBlock: full list vs cut, empty sends a one-sentence
 // ---- awaiting reply: the platform decides, by conversation, who wrote last ----
 const okJson = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => JSON.stringify(j) });
 await test('awaitingReply Gmail: answered conversations are left out; read, draft and reply-then-new-message stay pending', async () => {
-  const H = (from, subject) => ({ headers: [{ name: 'From', value: from }, { name: 'To', value: 'dono@x.com' }, { name: 'Subject', value: subject }, { name: 'Date', value: 'd' }] });
+  const H = (from, subject) => ({ headers: [{ name: 'From', value: from }, { name: 'To', value: 'owner@x.com' }, { name: 'Subject', value: subject }, { name: 'Date', value: 'd' }] });
   const m = (id, ts, labels, from = 'Ana <ana@x.com>') => ({ id, internalDate: String(ts), labelIds: labels, snippet: 'snippet ' + id, payload: H(from, 'S ' + id) });
   const threads = {
     read: [m('a1', 100, ['INBOX'])],                                              // read, never answered
-    answered: [m('b1', 100, ['INBOX']), m('b2', 200, ['SENT'], 'dono@x.com')],
-    cameBack: [m('c1', 100, ['INBOX']), m('c2', 200, ['SENT'], 'dono@x.com'), m('c3', 300, ['INBOX', 'UNREAD'])],
-    draft: [m('d1', 150, ['INBOX']), m('d2', 250, ['DRAFT'], 'dono@x.com')],
+    answered: [m('b1', 100, ['INBOX']), m('b2', 200, ['SENT'], 'owner@x.com')],
+    cameBack: [m('c1', 100, ['INBOX']), m('c2', 200, ['SENT'], 'owner@x.com'), m('c3', 300, ['INBOX', 'UNREAD'])],
+    draft: [m('d1', 150, ['INBOX']), m('d2', 250, ['DRAFT'], 'owner@x.com')],
     trash: [m('e1', 100, ['TRASH'])],
   };
   const calls = [];
@@ -257,21 +257,31 @@ await test('awaitingReply Gmail: answered conversations are left out; read, draf
   const b = emailSearchPromptBlock(c, { ...r, items: r.items.map((x) => ({ ...x, waitingSince: Date.parse('2026-11-26T12:00:00Z') })) }, { now: new Date('2026-11-29T13:00:00Z') });
   assert.ok(b.startsWith('[BUSCA DE E-MAIL EXECUTADA PELA PLATAFORMA]')); assert.ok(b.endsWith('--- FIM DOS E-MAILS ---'));
   assert.match(b, /opened each of the 5 conversations found .* 1 already has the owner's reply as the last message and was left out; 3 still wait for the owner's reply/);
-  assert.match(b, /1\. From: Ana <ana@x\.com> \| To: dono@x\.com \| Subject: S c3 \| Date: d \| waiting for 3 days \| conversation with 3 messages \| the owner replied earlier in it \| unread/);
+  assert.match(b, /1\. From: Ana <ana@x\.com> \| To: owner@x\.com \| Subject: S c3 \| Date: d \| waiting for 3 days \| conversation with 3 messages \| the owner replied earlier in it \| unread/);
   assert.match(b, /reply in draft, not sent/); assert.match(b, /read does not mean answered/); assert.match(b, /NEVER reply \[ROTINA_SEM_NOVIDADES\]/);
   const none = emailSearchPromptBlock(c, { ...r, total: 0, items: [], errors: [] });
   assert.match(none, /list is EMPTY/); assert.match(none, /no conversation is waiting for the owner's reply/);
   assert.match(describeEmailSearchTest(r), /^Testei agora: 3 conversas aguardando sua resposta nos últimos 7 dias \(5 conversas conferidas\)\. Exemplos: "S c3" de Ana/);
   assert.match(describeEmailSearch(c), /só conversas ainda sem resposta sua/);
+
+  // Against an earlier report: each conversation is marked by what happened to
+  // it since, and only what changed has its body read again.
+  calls.length = 0;
+  const since = new Date('2026-11-29T11:00:00Z');
+  const f = await executeEmailSearch(c, { fetchImpl, token: async () => 'T', reported: { since, threads: { read: 'a1', cameBack: 'c1', answered: 'b1', gone: 'z9' } } });
+  assert.deepEqual(f.items.map((x) => [x.threadId, x.change]), [['cameBack', 'updated'], ['draft', 'new'], ['read', 'kept']]);
+  assert.equal(f.pending.since, since); assert.deepEqual(f.pending.answeredSince.map((x) => x.threadId), ['answered']);
+  assert.deepEqual(calls.filter((x) => x.includes('format=full')).map((x) => x.match(/messages\/([^?]+)/)[1]), ['c3', 'd1']);
+  assert.equal(r.items[0].change, undefined); // without a report nothing is marked
 });
 await test('awaitingReply Outlook: the owner is the Sent Items folder or the own address; each conversation is read whole', async () => {
   const P = (name, address) => ({ emailAddress: { name, address } });
-  const g = (id, conv, at, extra = {}) => ({ id, conversationId: conv, subject: 'S ' + conv, from: P('Bia', 'bia@x.com'), toRecipients: [P('Dono', 'dono@x.com')], receivedDateTime: at, bodyPreview: 'p ' + id, isRead: true, parentFolderId: 'INBOX', webLink: 'https://outlook/' + id, ...extra });
+  const g = (id, conv, at, extra = {}) => ({ id, conversationId: conv, subject: 'S ' + conv, from: P('Bia', 'bia@x.com'), toRecipients: [P('Owner', 'owner@x.com')], receivedDateTime: at, bodyPreview: 'p ' + id, isRead: true, parentFolderId: 'INBOX', webLink: 'https://outlook/' + id, ...extra });
   const convs = {
-    "c'1": [g('m1', "c'1", '2026-11-28T09:00:00Z'), g('m2', "c'1", '2026-11-28T10:00:00Z', { parentFolderId: 'SENT', from: P('Dono', 'dono@x.com') })], // answered, Sent Items
-    c2: [g('m3', 'c2', '2026-11-28T09:00:00Z'), g('m4', 'c2', '2026-11-28T11:00:00Z', { parentFolderId: 'ARCHIVE', from: P('Dono', 'Dono@X.com') })],       // answered, reply filed elsewhere
+    "c'1": [g('m1', "c'1", '2026-11-28T09:00:00Z'), g('m2', "c'1", '2026-11-28T10:00:00Z', { parentFolderId: 'SENT', from: P('Owner', 'owner@x.com') })], // answered, Sent Items
+    c2: [g('m3', 'c2', '2026-11-28T09:00:00Z'), g('m4', 'c2', '2026-11-28T11:00:00Z', { parentFolderId: 'ARCHIVE', from: P('Owner', 'Owner@X.com') })],       // answered, reply filed elsewhere
     c3: [g('m5', 'c3', '2026-11-28T12:00:00Z', { isRead: false })],
-    c4: [g('m6', 'c4', '2026-11-28T08:00:00Z'), g('m7', 'c4', '2026-11-28T08:30:00Z', { isDraft: true, parentFolderId: 'DRAFTS', from: P('Dono', 'dono@x.com') })],
+    c4: [g('m6', 'c4', '2026-11-28T08:00:00Z'), g('m7', 'c4', '2026-11-28T08:30:00Z', { isDraft: true, parentFolderId: 'DRAFTS', from: P('Owner', 'owner@x.com') })],
   };
   const calls = [];
   const fetchImpl = async (url) => {
@@ -280,7 +290,7 @@ await test('awaitingReply Outlook: the owner is the Sent Items folder or the own
     if (u.pathname.endsWith('/mailFolders/sentitems')) return okJson({ id: 'SENT' });
     if (u.pathname.endsWith('/mailFolders/deleteditems')) return okJson({ id: 'DEL' });
     if (u.pathname.endsWith('/mailFolders/junkemail')) return okJson({ id: 'JUNK' });
-    if (u.pathname.endsWith('/me')) return okJson({ mail: 'dono@x.com', userPrincipalName: 'dono@x.onmicrosoft.com' });
+    if (u.pathname.endsWith('/me')) return okJson({ mail: 'owner@x.com', userPrincipalName: 'owner@x.onmicrosoft.com' });
     if (/\/me\/messages\/./.test(u.pathname)) return okJson({ body: { contentType: 'text', content: 'body text' }, attachments: [] });
     const conv = (u.searchParams.get('$filter') || '').match(/^conversationId eq '(.*)'$/);
     if (conv) return okJson({ value: convs[conv[1].replace(/''/g, "'")] });
@@ -290,7 +300,7 @@ await test('awaitingReply Outlook: the owner is the Sent Items folder or the own
   const r = await executeEmailSearch(c, { fetchImpl, token: async () => 'MS', bodyLimit: 1, now: new Date('2026-11-29T12:00:00Z') });
   assert.deepEqual(r.items.map((x) => x.threadId), ['c3', 'c4']);
   assert.deepEqual(r.pending.answered.map((x) => x.threadId).sort(), ["c'1", 'c2']); assert.equal(r.pending.examined, 4);
-  assert.equal(r.items[0].unread, true); assert.equal(r.items[0].body, 'body text'); assert.equal(r.items[0].from, 'Bia <bia@x.com>'); assert.equal(r.items[0].to, 'Dono <dono@x.com>');
+  assert.equal(r.items[0].unread, true); assert.equal(r.items[0].body, 'body text'); assert.equal(r.items[0].from, 'Bia <bia@x.com>'); assert.equal(r.items[0].to, 'Owner <owner@x.com>');
   assert.equal(r.items[1].draft, true); assert.equal(r.items[1].id, 'm6'); assert.equal(r.items[1].body, '');
   const perConv = calls.filter((x) => decodeURIComponent(x).includes("conversationId eq '"));
   assert.equal(perConv.length, 4); assert.ok(perConv.every((x) => !x.includes('$orderby'))); // Graph rejects this filter with $orderby
