@@ -1524,7 +1524,11 @@
     "wa_number_error_too_many": "This assistant already has as many numbers as it can.",
     "wa_number_error_number_taken": "This number is already registered.",
     "wa_number_error_label_taken": "Another number already has this name.",
-    "wa_number_error_meta_refused": "Meta did not show this number with the token it would use. {detail}"
+    "wa_number_error_meta_refused": "Meta did not show this number with the token it would use. {detail}",
+    "wa_number_sources_title": "Number of each source",
+    "wa_number_sources_lead": "A campaign to a list that comes from one of these sources leaves through the number chosen here, unless another one is picked when the campaign is created. Several sources may share a number.",
+    "wa_number_main": "Main number",
+    "wa_number_source_saved": "Saved: {source} uses {number}."
   },
   "index_page": {
     "auth": {

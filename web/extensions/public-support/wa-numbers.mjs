@@ -10,6 +10,11 @@
 // token (WA_TOKEN) is used. Before a number is kept, Meta is asked for it with the
 // token it will use, so a wrong id or a token that does not reach it is refused here.
 //
+// A list source (wa-lists.mjs: what a plugin lists people from) may be given one of the
+// numbers: campaigns to a list of that source then leave through it unless the form
+// says otherwise (wa-campaigns.mjs). Several sources may share a number; a source with
+// none is the installation's.
+//
 // The channel asks on every inbound message, so the rows are kept in memory: read at
 // boot, after every change and every REFRESH_MS (another process may have changed them).
 import { encMaybe, decMaybe } from '../../vault.mjs';
@@ -20,9 +25,11 @@ export const NUMBER_LABEL_MAX = 40;
 export const NUMBERS_REFRESH_MS = 60_000;
 const META_ID = /^\d{5,30}$/;
 const TOKEN = /^[\x21-\x7e]{20,1000}$/;
+const SOURCE_ID = /^[a-z][a-z0-9-]{0,39}$/; // as wa-lists.mjs
 
 // Inside esquemaDoAtendimento, after public_agents. Which of them a contact last wrote
-// to is public_contacts.wa_number (public-support.mjs).
+// to is public_contacts.wa_number (public-support.mjs). public_wa_number_sources = the
+// number of a list source; no row = the installation's.
 export const waNumbersSchema = (S) => `
  CREATE TABLE IF NOT EXISTS ${S}.public_wa_numbers (
    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -37,6 +44,11 @@ export const waNumbersSchema = (S) => `
    created_by_name text,
    created_at timestamptz NOT NULL DEFAULT now());
  CREATE UNIQUE INDEX IF NOT EXISTS public_wa_numbers_label_idx ON ${S}.public_wa_numbers(agent_id, lower(label));
+ CREATE TABLE IF NOT EXISTS ${S}.public_wa_number_sources (
+   agent_id uuid NOT NULL REFERENCES ${S}.public_agents(agent_id) ON DELETE CASCADE,
+   source text NOT NULL,
+   number_id uuid NOT NULL REFERENCES ${S}.public_wa_numbers(id) ON DELETE CASCADE,
+   PRIMARY KEY (agent_id, source));
 `;
 
 const oneLine = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -142,6 +154,28 @@ export function createWaNumbers(pool, { S = 'mtr_harness', meta = createMetaNumb
       const { rows } = await pool.query(`DELETE FROM ${S}.public_wa_numbers WHERE agent_id = $1 AND id = $2 RETURNING id`, [agentId, id]);
       if (rows.length) await load();
       return rows.length > 0;
+    },
+
+    // The number of each list source that has one → { [source]: number id }.
+    async sources(agentId) {
+      const { rows } = await pool.query(`SELECT source, number_id FROM ${S}.public_wa_number_sources WHERE agent_id = $1`, [agentId]);
+      return Object.fromEntries(rows.map((r) => [r.source, r.number_id]));
+    },
+
+    // Gives a list source one of the assistant's numbers, or, with null, takes it back
+    // to the installation's. → false when the source is not an id or the assistant has
+    // no such number.
+    async setSource(agentId, source, numberId) {
+      if (!SOURCE_ID.test(String(source ?? ''))) return false;
+      if (numberId == null) {
+        await pool.query(`DELETE FROM ${S}.public_wa_number_sources WHERE agent_id = $1 AND source = $2`, [agentId, source]);
+        return true;
+      }
+      const { rowCount } = await pool.query(
+        `INSERT INTO ${S}.public_wa_number_sources (agent_id, source, number_id)
+         SELECT agent_id, $2, id FROM ${S}.public_wa_numbers WHERE agent_id = $1 AND id = $3
+         ON CONFLICT (agent_id, source) DO UPDATE SET number_id = EXCLUDED.number_id`, [agentId, source, numberId]);
+      return rowCount > 0;
     },
   };
 }

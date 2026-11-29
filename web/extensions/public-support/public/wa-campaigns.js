@@ -556,6 +556,7 @@
 
   // The extra numbers this assistant answers (wa-numbers.mjs). A number's token is typed
   // here and never comes back: the list says only whether the number has one of its own.
+  // With extra numbers and list sources of a plugin's, each source is given its number.
   function mountNumbers(box, ctx) {
     var t = window.pageText, lang = document.documentElement.lang || undefined;
     var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
@@ -563,12 +564,12 @@
       if (e && e.code === 'meta_refused') return t('wa_number_error_meta_refused', { detail: (e.body && e.body.detail) || '' });
       return e && NUMBER_ERRORS.indexOf(e.code) >= 0 ? t('wa_number_error_' + e.code) : t('wa_error_generic');
     };
-    var state = { numbers: [] };
+    var state = { numbers: [], sources: [] };
 
     box.appendChild(el('h2', null, t('wa_numbers_title')));
     box.appendChild(el('p', 'nota', t('wa_numbers_lead')));
-    var notice = el('div'), list = el('div'), formBox = el('div');
-    box.appendChild(notice); box.appendChild(list); box.appendChild(formBox);
+    var notice = el('div'), list = el('div'), sourcesBox = el('div'), formBox = el('div');
+    box.appendChild(notice); box.appendChild(list); box.appendChild(sourcesBox); box.appendChild(formBox);
 
     function drawList() {
       list.textContent = '';
@@ -598,6 +599,35 @@
       var thead = el('thead'); thead.appendChild(head);
       table.appendChild(thead); table.appendChild(body);
       list.appendChild(table);
+    }
+
+    function drawSources() {
+      sourcesBox.textContent = '';
+      if (!state.numbers.length || !state.sources.length) return;
+      sourcesBox.appendChild(el('h3', null, t('wa_number_sources_title')));
+      sourcesBox.appendChild(el('p', 'nota', t('wa_number_sources_lead')));
+      var table = el('table', 'mtable'), head = el('tr'), body = el('tbody'), msg = el('div', 'msg');
+      [t('wa_col_source'), t('wa_numbers_col_number')].forEach(function (h) { head.appendChild(el('th', null, h)); });
+      var labelOf = function (id) { return id ? state.numbers.filter(function (n) { return n.id === id; })[0].label : t('wa_number_main'); };
+      state.sources.forEach(function (s) {
+        var tr = el('tr'), cell = el('td'), pick = select([''].concat(state.numbers.map(function (n) { return n.id; })), labelOf);
+        pick.value = s.numberId || '';
+        pick.disabled = !ctx.canEdit;
+        pick.setAttribute('aria-label', s.label);
+        pick.addEventListener('change', function () {
+          msg.className = 'msg'; msg.textContent = '';
+          ctx.api({ query: { op: 'number-source-set' }, body: JSON.stringify({ source: s.id, numberId: pick.value || null }) }).then(function () {
+            s.numberId = pick.value || null;
+            msg.className = 'msg ok'; msg.textContent = t('wa_number_source_saved', { source: s.label, number: labelOf(s.numberId) });
+          }).catch(function (e) { pick.value = s.numberId || ''; msg.className = 'msg err'; msg.textContent = errorText(e); });
+        });
+        tr.appendChild(el('td', null, s.label));
+        cell.appendChild(pick); tr.appendChild(cell);
+        body.appendChild(tr);
+      });
+      var thead = el('thead'); thead.appendChild(head);
+      table.appendChild(thead); table.appendChild(body);
+      sourcesBox.appendChild(table); sourcesBox.appendChild(msg);
     }
 
     function drawForm() {
@@ -632,10 +662,10 @@
     }
 
     function load() {
-      return ctx.api({ query: { op: 'numbers' } }).then(function (j) {
-        state.numbers = j.numbers || [];
+      return Promise.all([ctx.api({ query: { op: 'numbers' } }), ctx.api({ query: { op: 'number-sources' } }).catch(function () { return {}; })]).then(function (j) {
+        state.numbers = j[0].numbers || []; state.sources = j[1].sources || [];
         notice.textContent = '';
-        drawList(); drawForm();
+        drawList(); drawSources(); drawForm();
       });
     }
     list.appendChild(el('div', 'msg', t('wa_loading')));

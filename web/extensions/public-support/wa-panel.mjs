@@ -104,6 +104,18 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       return (await numbers.remove(agentId, b.id)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
     };
   }
+  if (numbers && lists) {
+    // The plugin's list sources, each with the number it was given (null = the installation's).
+    get['number-sources'] = async ({ agentId, language }) => {
+      const given = await numbers.sources(agentId);
+      return { body: { sources: (await lists.sources(agentId, language)).map((s) => ({ id: s.id, label: s.label, numberId: given[s.id] ?? null })) } };
+    };
+    post['number-source-set'] = async ({ agentId, language }, b) => {
+      if (b.numberId != null && !UUID.test(String(b.numberId))) return bad('id_invalid');
+      if (!(await lists.sources(agentId, language)).some((s) => s.id === b.source)) return bad('source_invalid');
+      return (await numbers.setSource(agentId, b.source, b.numberId ?? null)) ? { body: { ok: true } } : { status: 404, body: { error: 'not_found' } };
+    };
+  }
   return async (ctx) => {
     const op = ctx.query.get('op') ?? '';
     if (ctx.method === 'GET') return Object.hasOwn(get, op) ? get[op](ctx) : { status: 404, body: { error: 'not_found' } };

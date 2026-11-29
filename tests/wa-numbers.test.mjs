@@ -12,12 +12,14 @@ const { createPublicoStore, createAtendimentoPublico } = await import('../web/ex
 const { createHandoffStore } = await import('../web/extensions/public-support/public-support-handoff.mjs');
 const { waTemplatesSchema, createWaTemplates, readTemplate } = await import('../web/extensions/public-support/wa-templates.mjs');
 const { waNumbersSchema, createWaNumbers, createMetaNumbers, readNumber, NUMBERS_MAX, NUMBER_LABEL_MAX } = await import('../web/extensions/public-support/wa-numbers.mjs');
+const { createWaLists, readList } = await import('../web/extensions/public-support/wa-lists.mjs');
 const { waPanelApi } = await import('../web/extensions/public-support/wa-panel.mjs');
 
 const SHOP_TOKEN = 'shop-token-' + 'x'.repeat(30);
 
 // meta.read(phoneId, token) answers as Meta would, or throws; seen = what it was asked.
-async function setup(t) {
+// sources = the list sources a plugin would give (wa-lists.mjs).
+async function setup(t, { sources = [] } = {}) {
   const db = new PGlite(); t.after(() => db.close());
   await db.exec(`CREATE SCHEMA mtr_harness;
     CREATE TABLE mtr_harness.users(id uuid PRIMARY KEY);
@@ -44,7 +46,8 @@ async function setup(t) {
     return { display: `+1 555 ${phoneId}`, verifiedName: 'Lia Store' };
   } };
   const numbers = createWaNumbers(pool, { meta, log: quiet, refreshMs: 0 });
-  const api = waPanelApi({ templates: createWaTemplates(pool, { log: quiet, meta: { ready: () => true } }), readTemplate, numbers, readNumber });
+  const lists = createWaLists(pool, { log: quiet, hooks: { sources: async () => sources, recipients: async () => [] } });
+  const api = waPanelApi({ templates: createWaTemplates(pool, { log: quiet, meta: { ready: () => true } }), readTemplate, lists, readList, numbers, readNumber });
   const ask = (method, op, body, { agentId = agent } = {}) => api({ method, query: new URLSearchParams({ op }),
     body: body === undefined ? null : Buffer.from(JSON.stringify(body)), agentId, language: 'en', user: { id: owner, name: 'Olga' } });
   return { db, pool, store, owner, agent, other, numbers, ask, seen };
@@ -98,6 +101,29 @@ test('wa numbers: a number is kept only after Meta shows it, its token is stored
   await db.query(`INSERT INTO mtr_harness.public_wa_numbers (agent_id, phone_id, label, token_enc) VALUES ($1, '20005', 'Broken', 'v1:not-a-real-blob')`, [agent]);
   await numbers.load();
   assert.deepEqual(numbers.ids(), [KIOSK]);
+});
+
+test('wa numbers: a list source is given one of the assistant\'s numbers, several may share it, and it goes back to the installation\'s', async (t) => {
+  const segments = [{ id: 'all', label: 'Everyone', count: 3 }];
+  const { db, agent, other, numbers, ask } = await setup(t, { sources: [{ id: 'north', label: 'North', segments }, { id: 'south', label: 'South', segments }] });
+  const shop = (await ask('POST', 'number-create', { label: 'Shop', phoneId: SHOP })).body.number.id;
+  const theirs = (await ask('POST', 'number-create', { label: 'Theirs', phoneId: KIOSK }, { agentId: other })).body.number.id;
+  const shown = async (opts) => (await ask('GET', 'number-sources', undefined, opts)).body.sources;
+  assert.deepEqual(await shown(), [{ id: 'north', label: 'North', numberId: null }, { id: 'south', label: 'South', numberId: null }]);
+  for (const source of ['north', 'south']) assert.deepEqual((await ask('POST', 'number-source-set', { source, numberId: shop })).body, { ok: true });
+  assert.deepEqual((await shown()).map((s) => s.numberId), [shop, shop]);
+  assert.deepEqual(await numbers.sources(agent), { north: shop, south: shop });
+  // Another assistant's link is its own; a number of another assistant, a source the plugin does not have and a bad id are refused.
+  assert.deepEqual((await shown({ agentId: other })).map((s) => s.numberId), [null, null]);
+  const refuse = async (body) => { const r = await ask('POST', 'number-source-set', body); return [r.status, r.body.error]; };
+  assert.deepEqual([await refuse({ source: 'north', numberId: theirs }), await refuse({ source: 'east', numberId: shop }), await refuse({ source: 'north', numberId: 'x' })],
+    [[404, 'not_found'], [400, 'source_invalid'], [400, 'id_invalid']]);
+  assert.deepEqual(await numbers.sources(agent), { north: shop, south: shop });
+  assert.deepEqual((await ask('POST', 'number-source-set', { source: 'south', numberId: null })).body, { ok: true });
+  assert.deepEqual(await numbers.sources(agent), { north: shop });
+  // A number that is removed takes its links with it.
+  await ask('POST', 'number-delete', { id: shop });
+  assert.deepEqual([await numbers.sources(agent), (await db.query('SELECT count(*)::int AS n FROM mtr_harness.public_wa_number_sources')).rows[0].n], [{}, 0]);
 });
 
 test('wa numbers: an assistant has a ceiling of numbers', async (t) => {

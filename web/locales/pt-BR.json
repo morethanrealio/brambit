@@ -1524,7 +1524,11 @@
     "wa_number_error_too_many": "Este assistente já tem o máximo de números.",
     "wa_number_error_number_taken": "Esse número já está cadastrado.",
     "wa_number_error_label_taken": "Outro número já tem esse nome.",
-    "wa_number_error_meta_refused": "A Meta não mostrou esse número com o token que ele usaria. {detail}"
+    "wa_number_error_meta_refused": "A Meta não mostrou esse número com o token que ele usaria. {detail}",
+    "wa_number_sources_title": "Número de cada origem",
+    "wa_number_sources_lead": "A campanha para uma lista que vem de uma destas origens sai pelo número escolhido aqui, a menos que outro seja escolhido ao criar a campanha. Várias origens podem usar o mesmo número.",
+    "wa_number_main": "Número principal",
+    "wa_number_source_saved": "Salvo: {source} usa {number}."
   },
   "index_page": {
     "auth": {
