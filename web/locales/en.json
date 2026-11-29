@@ -979,7 +979,8 @@
       "days_one": "last {count} day",
       "days_other": "last {count} days",
       "unread_only": "unread only",
-      "with_attachment": "with attachment"
+      "with_attachment": "with attachment",
+      "awaiting_reply": "awaiting your reply"
     },
     "health": {
       "content": "Content: {status}",

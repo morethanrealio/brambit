@@ -979,7 +979,8 @@
       "days_one": "últimos {count} día",
       "days_other": "últimos {count} días",
       "unread_only": "solo no leídos",
-      "with_attachment": "con adjunto"
+      "with_attachment": "con adjunto",
+      "awaiting_reply": "solo conversaciones sin respuesta tuya"
     },
     "health": {
       "content": "Contenido: {status}",

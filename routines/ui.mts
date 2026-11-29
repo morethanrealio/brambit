@@ -113,7 +113,7 @@ export async function mountRoutines(root:HTMLElement,deps:Dependencies){
    // Typed "busca_email" routine: shows the query the platform runs
    // (server data, plain text). Kept in the TS source so the build doesn't erase
    // the detail that already exists in the published bundle.
-   const es=r.config?.email_search as {provider?:string;account?:string;terms?:string[];senders?:string[];days?:number;unreadOnly?:boolean;withAttachment?:boolean}|undefined;
+   const es=r.config?.email_search as {provider?:string;account?:string;terms?:string[];senders?:string[];days?:number;unreadOnly?:boolean;withAttachment?:boolean;awaitingReply?:boolean}|undefined;
    if(es&&typeof es==='object'){
     const label=t('email_search.label');
     const parts=[es.provider==='outlook'?'Outlook':'Gmail'+(es.account?` (${es.account})`:'')];
@@ -122,6 +122,7 @@ export async function mountRoutines(root:HTMLElement,deps:Dependencies){
     parts.push(plural(texts,locale,'email_search.days',Number(es.days)));
     if(es.unreadOnly)parts.push(t('email_search.unread_only'));
     if(es.withAttachment)parts.push(t('email_search.with_attachment'));
+    if(es.awaitingReply)parts.push(t('email_search.awaiting_reply'));
     details.append(el('p',`${label}: ${parts.join(' · ')}`,'routine-prompt'));
    }
    const actions=el('div',undefined,'routine-actions');const toggle=button(r.enabled?t('pause'):t('resume'),()=>{void change(r,r.enabled?'pause':'resume');});

@@ -20,7 +20,7 @@ const throwsPt = (fn, re) => assert.throws(fn, (e) => { assert.match(e.message, 
 // ---- normalization ----
 await test('normalize applies defaults and strips quotes/parentheses', () => {
   const c = normalizeEmailSearchConfig({ terms: ['quinto andar', '"docusign"', ' (x) '], senders: ['QuintoAndar.com.br'] });
-  assert.deepEqual(c, { version: 1, provider: 'gmail', account: null, terms: ['quinto andar', 'docusign', 'x'], senders: ['quintoandar.com.br'], days: 2, unreadOnly: false, withAttachment: false });
+  assert.deepEqual(c, { version: 1, provider: 'gmail', account: null, terms: ['quinto andar', 'docusign', 'x'], senders: ['quintoandar.com.br'], days: 2, unreadOnly: false, withAttachment: false, awaitingReply: false });
 });
 await test('normalize rejects unknown key, invalid sender, days out of range, wrong provider', () => {
   throwsPt(() => normalizeEmailSearchConfig({ foo: 1 }), /campo desconhecido/);
@@ -218,6 +218,87 @@ await test('emailSearchPromptBlock: full list vs cut, empty sends a one-sentence
   assert.ok(f.startsWith('[BUSCA DE E-MAIL FALHOU]')); assert.match(f, /401: invalid credentials/); assert.match(f, /reconnect it under Connections/);
   assert.match(describeEmailSearchTest(r), /^Testei agora: 2 e-mails nos últimos 2 dias\. Exemplos: "Assunto 2" de QuintoAndar/);
   assert.match(describeEmailSearchTest({ ...r, total: 0, items: [] }), /nenhum e-mail.*vai rodar mesmo assim/);
+});
+
+// ---- awaiting reply: the platform decides, by conversation, who wrote last ----
+const okJson = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => JSON.stringify(j) });
+await test('awaitingReply Gmail: answered conversations are left out; read, draft and reply-then-new-message stay pending', async () => {
+  const H = (from, subject) => ({ headers: [{ name: 'From', value: from }, { name: 'To', value: 'dono@x.com' }, { name: 'Subject', value: subject }, { name: 'Date', value: 'd' }] });
+  const m = (id, ts, labels, from = 'Ana <ana@x.com>') => ({ id, internalDate: String(ts), labelIds: labels, snippet: 'snippet ' + id, payload: H(from, 'S ' + id) });
+  const threads = {
+    read: [m('a1', 100, ['INBOX'])],                                              // read, never answered
+    answered: [m('b1', 100, ['INBOX']), m('b2', 200, ['SENT'], 'dono@x.com')],
+    cameBack: [m('c1', 100, ['INBOX']), m('c2', 200, ['SENT'], 'dono@x.com'), m('c3', 300, ['INBOX', 'UNREAD'])],
+    draft: [m('d1', 150, ['INBOX']), m('d2', 250, ['DRAFT'], 'dono@x.com')],
+    trash: [m('e1', 100, ['TRASH'])],
+  };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const u = new URL(url);
+    const t = u.pathname.match(/\/threads\/([^/]+)$/);
+    if (t) return t[1] === 'broken' ? { ok: false, status: 500, text: async () => 'boom' } : okJson({ id: t[1], messages: threads[t[1]] });
+    if (u.pathname.endsWith('/threads')) return okJson({ threads: [...Object.keys(threads), 'broken'].map((id) => ({ id })) });
+    return okJson({ id: 'x', payload: { mimeType: 'text/plain', headers: [], body: { data: Buffer.from('whole body').toString('base64url') } } });
+  };
+  const c = normalizeEmailSearchConfig({ days: 7, awaitingReply: true });
+  const r = await executeEmailSearch(c, { fetchImpl, token: async () => 'T', bodyLimit: 1 });
+  assert.ok(calls[0].includes('/threads?q=') && calls[0].includes(encodeURIComponent('newer_than:7d -from:me')));
+  assert.ok(calls.find((x) => x.includes('/threads/read')).includes('format=metadata'));
+  assert.deepEqual(r.items.map((x) => x.threadId), ['cameBack', 'draft', 'read']); // most recent pending message first
+  assert.equal(r.total, 3); assert.deepEqual(r.pending.answered.map((x) => x.threadId), ['answered']); assert.equal(r.pending.examined, 5);
+  const [cameBack, draft, read] = r.items;
+  assert.equal(cameBack.id, 'c3'); assert.equal(cameBack.ownerReplied, true); assert.equal(cameBack.waitingSince, 300); assert.equal(cameBack.messages, 3); assert.equal(cameBack.unread, true);
+  assert.equal(draft.draft, true); assert.equal(draft.id, 'd1'); assert.equal(draft.ownerReplied, false);
+  assert.equal(read.unread, false); assert.equal(read.waitingSince, 100);
+  assert.equal(cameBack.body, 'whole body'); assert.equal(read.body, ''); // body only for the first ones
+  assert.equal(r.errors.length, 1); assert.equal(r.partial, true);
+
+  const b = emailSearchPromptBlock(c, { ...r, items: r.items.map((x) => ({ ...x, waitingSince: Date.parse('2026-11-26T12:00:00Z') })) }, { now: new Date('2026-11-29T13:00:00Z') });
+  assert.ok(b.startsWith('[BUSCA DE E-MAIL EXECUTADA PELA PLATAFORMA]')); assert.ok(b.endsWith('--- FIM DOS E-MAILS ---'));
+  assert.match(b, /opened each of the 5 conversations found .* 1 already has the owner's reply as the last message and was left out; 3 still wait for the owner's reply/);
+  assert.match(b, /1\. From: Ana <ana@x\.com> \| To: dono@x\.com \| Subject: S c3 \| Date: d \| waiting for 3 days \| conversation with 3 messages \| the owner replied earlier in it \| unread/);
+  assert.match(b, /reply in draft, not sent/); assert.match(b, /read does not mean answered/); assert.match(b, /NEVER reply \[ROTINA_SEM_NOVIDADES\]/);
+  const none = emailSearchPromptBlock(c, { ...r, total: 0, items: [], errors: [] });
+  assert.match(none, /list is EMPTY/); assert.match(none, /no conversation is waiting for the owner's reply/);
+  assert.match(describeEmailSearchTest(r), /^Testei agora: 3 conversas aguardando sua resposta nos últimos 7 dias \(5 conversas conferidas\)\. Exemplos: "S c3" de Ana/);
+  assert.match(describeEmailSearch(c), /só conversas ainda sem resposta sua/);
+});
+await test('awaitingReply Outlook: the owner is the Sent Items folder or the own address; each conversation is read whole', async () => {
+  const P = (name, address) => ({ emailAddress: { name, address } });
+  const g = (id, conv, at, extra = {}) => ({ id, conversationId: conv, subject: 'S ' + conv, from: P('Bia', 'bia@x.com'), toRecipients: [P('Dono', 'dono@x.com')], receivedDateTime: at, bodyPreview: 'p ' + id, isRead: true, parentFolderId: 'INBOX', webLink: 'https://outlook/' + id, ...extra });
+  const convs = {
+    "c'1": [g('m1', "c'1", '2026-11-28T09:00:00Z'), g('m2', "c'1", '2026-11-28T10:00:00Z', { parentFolderId: 'SENT', from: P('Dono', 'dono@x.com') })], // answered, Sent Items
+    c2: [g('m3', 'c2', '2026-11-28T09:00:00Z'), g('m4', 'c2', '2026-11-28T11:00:00Z', { parentFolderId: 'ARCHIVE', from: P('Dono', 'Dono@X.com') })],       // answered, reply filed elsewhere
+    c3: [g('m5', 'c3', '2026-11-28T12:00:00Z', { isRead: false })],
+    c4: [g('m6', 'c4', '2026-11-28T08:00:00Z'), g('m7', 'c4', '2026-11-28T08:30:00Z', { isDraft: true, parentFolderId: 'DRAFTS', from: P('Dono', 'dono@x.com') })],
+  };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const u = new URL(url);
+    if (u.pathname.endsWith('/mailFolders/sentitems')) return okJson({ id: 'SENT' });
+    if (u.pathname.endsWith('/mailFolders/deleteditems')) return okJson({ id: 'DEL' });
+    if (u.pathname.endsWith('/mailFolders/junkemail')) return okJson({ id: 'JUNK' });
+    if (u.pathname.endsWith('/me')) return okJson({ mail: 'dono@x.com', userPrincipalName: 'dono@x.onmicrosoft.com' });
+    if (/\/me\/messages\/./.test(u.pathname)) return okJson({ body: { contentType: 'text', content: 'body text' }, attachments: [] });
+    const conv = (u.searchParams.get('$filter') || '').match(/^conversationId eq '(.*)'$/);
+    if (conv) return okJson({ value: convs[conv[1].replace(/''/g, "'")] });
+    return okJson({ value: Object.values(convs).flat() }); // the window listing: received, sent and draft alike
+  };
+  const c = normalizeEmailSearchConfig({ provider: 'outlook', days: 7, awaitingReply: true });
+  const r = await executeEmailSearch(c, { fetchImpl, token: async () => 'MS', bodyLimit: 1, now: new Date('2026-11-29T12:00:00Z') });
+  assert.deepEqual(r.items.map((x) => x.threadId), ['c3', 'c4']);
+  assert.deepEqual(r.pending.answered.map((x) => x.threadId).sort(), ["c'1", 'c2']); assert.equal(r.pending.examined, 4);
+  assert.equal(r.items[0].unread, true); assert.equal(r.items[0].body, 'body text'); assert.equal(r.items[0].from, 'Bia <bia@x.com>'); assert.equal(r.items[0].to, 'Dono <dono@x.com>');
+  assert.equal(r.items[1].draft, true); assert.equal(r.items[1].id, 'm6'); assert.equal(r.items[1].body, '');
+  const perConv = calls.filter((x) => decodeURIComponent(x).includes("conversationId eq '"));
+  assert.equal(perConv.length, 4); assert.ok(perConv.every((x) => !x.includes('$orderby'))); // Graph rejects this filter with $orderby
+  assert.ok(perConv.some((x) => decodeURIComponent(x).includes("conversationId eq 'c''1'")));
+});
+await test('awaitingReply Outlook: without knowing which messages are the owner\'s, the search fails instead of calling everything pending', async () => {
+  const fetchImpl = async (url) => (new URL(url).pathname.endsWith('/me/messages') ? okJson({ value: [] }) : { ok: false, status: 403, text: async () => 'denied' });
+  await assert.rejects(() => executeEmailSearch(normalizeEmailSearchConfig({ provider: 'outlook', awaitingReply: true }), { fetchImpl, token: async () => 'MS' }), /sent by the owner/);
 });
 
 console.log(`\n${passed} testes ok`);
