@@ -6855,7 +6855,7 @@ async function runRoutine(r, { agendada = false } = {}) {
     ...(hasEmailSearch ? {emailSearch,emailReport,routineId:r.id,search:false} : {}),
   });
   // It becomes "the last report" only when the run ended with a whole text.
-  if (result.text && (!result.termination || result.termination === 'completed')) await routineEmailSearch.commit(emailReport);
+  if (hasEmailSearch && result.text && (!result.termination || result.termination === 'completed')) await routineEmailSearch.commit(emailReport);
   if (hasCuration && result.curation) return {
     type:'curation-v1',userId:r.user_id,routineId:r.id,editionId:randomUUID(),channel:r.channel||'none',appThreadId:thread.id,configSnapshot:r.config,
     text:result.text,urls:result.curation.urls,audit:result.curation.audit,
