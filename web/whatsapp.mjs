@@ -13,6 +13,7 @@ import { parseButtonPayload } from './confirmation-buttons.mjs';
 // memory (wiki/profile) remains shared across the person's assistants.
 
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { CHANNEL_CTX_END } from './confirm.mjs';
 import { markVoiceInput } from './voice-input.mjs';
 import { notaMidiaSemTexto } from './media-without-text.mjs';
@@ -26,7 +27,17 @@ import { avisarEntrega, esperarEntrega } from './wa-delivery.mjs';
 import { isAckOnly } from './whatsapp-held-delivery.mjs';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
-const PHONE_ID = () => process.env.WA_PHONE_NUMBER_ID;
+// The installation's number, and the number a send leaves through: the installation's
+// unless the call runs inside withWaNumber. An extension may register more numbers of
+// the same Meta app (extensions/public-support/wa-numbers.mjs); a reply to someone who
+// wrote to one of them leaves through it, with its own token when it has one.
+const OWN_PHONE_ID = () => process.env.WA_PHONE_NUMBER_ID;
+const sender = new AsyncLocalStorage();
+const PHONE_ID = () => sender.getStore()?.phoneId || OWN_PHONE_ID();
+const TOKEN = () => sender.getStore()?.token || process.env.WA_TOKEN;
+// number = { phoneId, token? } or null (the installation's number). Everything fn()
+// sends, uploads or downloads, now or later, goes through that number.
+export const withWaNumber = (number, fn) => (number?.phoneId ? sender.run({ phoneId: String(number.phoneId), token: number.token || null }, fn) : fn());
 // Public base to build the absolute URL of attachments (Meta fetches the URL via link).
 const PUBLIC_BASE = () => (process.env.PUBLIC_BASE_URL || siteDaMarca()).replace(/\/$/, '');
 const absUrl = (u) => (/^https?:\/\//.test(u) ? u : `${PUBLIC_BASE()}${u}`);
@@ -62,13 +73,16 @@ function graphErr(j, status) {
 async function graph(path, body) {
   const r = await fetch(`${GRAPH}/${path}`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.WA_TOKEN}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${TOKEN()}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
+  // code = Meta's error code, when it gave one: a campaign reads it to tell a refusal of
+  // one number from a refusal of the account or the template (wa-campaigns.mjs).
   if (!r.ok) throw Object.assign(new Error(`wa ${path}: ${graphErr(j, r.status)}`), {
     definitive: r.status >= 400 && r.status < 500 && r.status !== 429,
     status: r.status,
+    code: Number.isInteger(j?.error?.code) ? j.error.code : null,
   });
   return j;
 }
@@ -142,7 +156,7 @@ async function sendText(to, text, { requireReceipt = false, tracking, reenvio = 
 // as sendText's: `error.wamids` carries what already went out.
 const ESPERA_ENTREGA_MS = () => Number(process.env.WA_DELIVERY_WAIT_MS ?? 15000);
 const RESERVA_TARDIA_MS = 5 * 60 * 1000;
-const subirImagem = (url) => imagemParaWa(url, (buf, mime) => uploadMedia(buf, mime, mime === 'image/png' ? 'imagem.png' : 'imagem.jpg'));
+const subirImagem = (url) => imagemParaWa(url, (buf, mime) => uploadMedia(buf, mime, mime === 'image/png' ? 'imagem.png' : 'imagem.jpg'), sender.getStore()?.phoneId);
 // Replaces every {type:'image', image:{link}} in a template's components with the
 // already-uploaded image (template header and carousel cards).
 async function imagensDoTemplate(v) {
@@ -225,16 +239,17 @@ function normTemplateParam(v) {
 // - engajamento (MARKETING): 2 variables ({{1}}=first name, {{2}}=content).
 //   UNSOLICITED proactive sends (reactivation / feature announcement).
 // For multi-variable templates pass `params` (array, in order {{1}}, {{2}}, …);
-// without it, falls back to the single `bodyText` ({{1}}).
+// without it, falls back to the single `bodyText` ({{1}}). A template whose body has
+// no variable takes bodyText = null and params = [].
 export async function sendWhatsAppTemplate(to, bodyText, { name = marca().templatesWhatsApp.notificacao, lang = 'pt_BR', params = null, opaque = null } = {}) {
-  const list = Array.isArray(params) && params.length ? params : [bodyText];
+  const list = Array.isArray(params) && (params.length || bodyText == null) ? params : [bodyText];
   const parameters = list.map((p) => ({ type: 'text', text: normTemplateParam(p) }));
   return graph(`${PHONE_ID()}/messages`, {
     messaging_product: 'whatsapp', to, type: 'template',
     ...(opaque ? { biz_opaque_callback_data: opaque } : {}),
     template: {
       name, language: { code: lang },
-      components: [{ type: 'body', parameters }],
+      ...(parameters.length ? { components: [{ type: 'body', parameters }] } : {}),
     },
   });
 }
@@ -272,7 +287,18 @@ function billWa(userId, n, meta = {}) {
 
 // 5-min margin at the edge: Meta's clock isn't ours, and a session message
 // sent at 23:59 of the limit arrives as an async failure.
-const WA_WINDOW_MS = 24 * 3600_000 - 5 * 60_000;
+export const WA_WINDOW_MS = 24 * 3600_000 - 5 * 60_000;
+
+// What a person writes to a contact without an account, in the assistant's place
+// (extensions/public-support/public-support-handoff.mjs). A session text, billed to
+// the owner like the assistant's reply. The caller checks the window (WA_WINDOW_MS
+// since the contact last wrote): Meta accepts a text outside it and drops it later.
+// number = the registered number the contact wrote to, when not the installation's.
+export async function sendWhatsAppPublicReply(to, text, { userId, agentId, number = null } = {}) {
+  const wamids = await withWaNumber(number, () => sendText(to, text, { requireReceipt: true }));
+  billWa(userId, wamids.length, { agentId });
+  return wamids;
+}
 
 // PROACTIVE send with the BEST possible formatting. Inside the 24h window (the
 // user sent a message less than 24h ago), the Cloud API allows sending a SESSION
@@ -448,7 +474,7 @@ async function uploadMedia(buffer, mime, filename = 'media') {
   form.append('file', new Blob([buffer], { type: mime || 'application/octet-stream' }), filename);
   const r = await fetch(`${GRAPH}/${PHONE_ID()}/media`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.WA_TOKEN}` },
+    headers: { authorization: `Bearer ${TOKEN()}` },
     body: form,
   });
   const j = await r.json().catch(() => ({}));
@@ -555,10 +581,10 @@ async function sendAttachments(to, attachments, getMedia) {
 // Downloads a received media (audio/image) by id: gets the URL and fetches the binary.
 async function downloadMedia(mediaId) {
   const meta = await fetch(`${GRAPH}/${mediaId}`, {
-    headers: { authorization: `Bearer ${process.env.WA_TOKEN}` },
+    headers: { authorization: `Bearer ${TOKEN()}` },
   }).then((r) => r.json());
   if (!meta?.url) throw new Error('mídia sem url');
-  const bin = await fetch(meta.url, { headers: { authorization: `Bearer ${process.env.WA_TOKEN}` } });
+  const bin = await fetch(meta.url, { headers: { authorization: `Bearer ${TOKEN()}` } });
   const buf = Buffer.from(await bin.arrayBuffer());
   return { buffer: buf, mime: meta.mime_type || 'application/octet-stream' };
 }
@@ -637,8 +663,14 @@ export function verifySignature(rawBody, signature) {
 //   db = { getWhatsAppLink, listAgents, setWhatsAppActiveAgent }
 // avisoCanal = { idiomaDe, registrar } (channel-notice.mjs): language of the error notice and
 // its registration in the WhatsApp thread history.
+// publico (guest-contacts.mjs) answers who has no account. It may also name extra
+// numbers: numbers() → their phone number ids, number(id) → { phoneId, token } or null.
+// A message that arrives on one of them goes to publico whoever sent it, never to an
+// account, and its reply leaves through that number.
 export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAgent, db, transcribe, getMedia, inbox = null, aoReprovar = null, avisoCanal = {}, publico = null, heldDelivery = null }) {
   const seen = new Set(); // ids already processed (dedup of Meta retries)
+  const extraNumbers=()=>(publico?.numbers?.()??[]).filter(id=>id&&id!==OWN_PHONE_ID());
+  const extraNumber=id=>(id&&id!==OWN_PHONE_ID()?publico?.number?.(id)??null:null);
   const avisar = criarAvisoCanal({ rotulo: 'whatsapp', ...avisoCanal });
 
   // Tuning knobs are read at use, so the config file applies them live.
@@ -761,7 +793,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
     b.parts.push(part);scheduleFlush(key);
   }
   async function restoreBuffered(){
-    for(const entry of await inbox.buffered(PHONE_ID(),[...loaded])){
+    for(const entry of await inbox.buffered(OWN_PHONE_ID(),[...loaded])){
       if(loaded.has(entry.id))continue;
       const p=entry.prepared;
       const agent=await loadAgent(p.agentId,p.userId);
@@ -779,10 +811,10 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       }
       await inbox.reconcile([...loaded]);
       await restoreBuffered();
-      for(let i=0;i<20&&!closing;i++){
-        const entry=await inbox.claim(PHONE_ID());if(!entry)break;if(entry.unreadable)continue;
+      for(const number of [null,...extraNumbers()])for(let i=0;i<20&&!closing;i++){
+        const entry=await inbox.claim(number??OWN_PHONE_ID());if(!entry)break;if(entry.unreadable)continue;
         try{
-          const buffered=await handleMessage({...entry.message,_inboxId:entry.id,_receivedUserId:entry.recipient});
+          const buffered=await handleMessage({...entry.message,_inboxId:entry.id,_receivedUserId:entry.recipient,...(number?{_number:number}:{})});
           if(!buffered)await inbox.complete([entry.id]);
         }catch(e){await inbox.uncertain([entry.id],'preparation_or_reply_uncertain').catch(()=>{});console.error('[whatsapp-inbox] prepare:',e?.code||e?.name||'error');}
       }
@@ -800,36 +832,42 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
   // photo of the batch (its caption joins the text) when it answers the assistant's
   // request: the turn asks the plugin's photoRequested, as on the web channel. A photo
   // it didn't ask for, or one that can't be read, is left out as before (text only).
+  // number = the extra number the message arrived on ({phoneId, token}; null = the
+  // installation's): the turn is told which, the photo is read and the reply sent
+  // through it, and the same phone writing to two numbers is two queues.
   const JUNTAR_MS=()=>Number(process.env.WA_PUBLIC_MERGE_MS??1500),JUNTAR_MAX_MS=()=>Number(process.env.WA_PUBLIC_MERGE_MAX_MS??5000);
   const filaPublico=new Map(),esperaPublico=new Map();
-  function atenderPublico(msg,from){
+  function atenderPublico(msg,from,number=null){
     if(msg._inboxId)loaded.add(msg._inboxId);
-    let b=esperaPublico.get(from);
-    if(!b){b={msgs:[],timer:null,desde:Date.now()};esperaPublico.set(from,b);}
+    const key=number?`${number.phoneId}:${from}`:from;
+    let b=esperaPublico.get(key);
+    if(!b){b={msgs:[],timer:null,desde:Date.now(),from,number};esperaPublico.set(key,b);}
     b.msgs.push(msg);clearTimeout(b.timer);b.vencido=false;
-    if(!closing)b.timer=setTimeout(()=>{b.vencido=true;soltarPublico(from);},Math.max(0,Math.min(JUNTAR_MS(),b.desde+JUNTAR_MAX_MS()-Date.now())));
+    if(!closing)b.timer=setTimeout(()=>{b.vencido=true;soltarPublico(key);},Math.max(0,Math.min(JUNTAR_MS(),b.desde+JUNTAR_MAX_MS()-Date.now())));
     return true;
   }
-  function soltarPublico(from){
-    const b=esperaPublico.get(from);if(!b||closing||filaPublico.has(from))return;
-    esperaPublico.delete(from);clearTimeout(b.timer);
+  function soltarPublico(key){
+    const b=esperaPublico.get(key);if(!b||closing||filaPublico.has(key))return;
+    esperaPublico.delete(key);clearTimeout(b.timer);
+    const {from,number}=b,via=fn=>withWaNumber(number,fn);
+    const turno=args=>publico.turno({endereco:from,...args,...(number?{numero:number.phoneId}:{})});
     const inboxIds=b.msgs.map(m=>m._inboxId).filter(Boolean);
     const work=(async()=>{
       try{
         const mensagem=b.msgs.filter(m=>m.type==='text').map(m=>(m.text?.body||'').trim()).filter(Boolean).join('\n');
         if(mensagem||b.msgs.some(m=>m.type!=='text'&&m.type!=='reaction')){
           const photoMsg=b.msgs.find(m=>m.type==='image');
-          const photo=photoMsg?await publicPhoto(photoMsg.image?.id):null;
+          const photo=photoMsg?await via(()=>publicPhoto(photoMsg.image?.id)):null;
           let r=null;
           if(photo){
             const withPhoto=[mensagem,(photoMsg.image?.caption||'').trim()].filter(Boolean).join('\n')||notaMidiaSemTexto({images:1});
-            r=await publico.turno({endereco:from,mensagem:withPhoto,imagens:[photo]});
+            r=await turno({mensagem:withPhoto,imagens:[photo]});
             if(r?.motivo==='photo_not_requested')r=null;
           }
           const fromTurn=!!r||!!mensagem;
-          if(!r)r=mensagem?await publico.turno({endereco:from,mensagem}):{text:PUBLICO_SO_TEXTO};
+          if(!r)r=mensagem?await turno({mensagem}):{text:PUBLICO_SO_TEXTO};
           const opts={requireReceipt:inboxIds.length>0,reenvio:true};
-          const wamids=r?.saidas?.length?await sendSaidas(from,r.saidas,opts):r?.text?await sendText(from,r.text,opts):[];
+          const wamids=await via(async()=>r?.saidas?.length?sendSaidas(from,r.saidas,opts):r?.text?sendText(from,r.text,opts):[]);
           if(fromTurn&&r?.motivo!=='sem_saldo')billWa(r?.userId,wamids.length,{agentId:r?.agentId});
         }
         if(inboxIds.length)await inbox.complete(inboxIds);
@@ -838,12 +876,20 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
         if(inboxIds.length)await inbox.uncertain(inboxIds,'publico_falhou').catch(()=>{});
       }finally{for(const id of inboxIds)loaded.delete(id);}
     })();
-    filaPublico.set(from,work);turns.add(work);
-    work.finally(()=>{turns.delete(work);filaPublico.delete(from);soltarSeVencido(from);});
+    filaPublico.set(key,work);turns.add(work);
+    work.finally(()=>{turns.delete(work);filaPublico.delete(key);soltarSeVencido(key);});
     return true;
   }
   // At the end of a turn: whatever arrived during it goes out right away if the wait has already expired.
-  function soltarSeVencido(from){const b=esperaPublico.get(from);if(b&&b.vencido)soltarPublico(from);}
+  function soltarSeVencido(key){const b=esperaPublico.get(key);if(b&&b.vencido)soltarPublico(key);}
+  // A message that arrived on an extra number. One that is no longer registered gets no reply.
+  async function prepareForNumber(msg,from){
+    const number=extraNumber(msg._number);
+    if(!number){console.warn('[whatsapp] inbound on a number that is no longer registered; left unanswered');return;}
+    if(await publico.atende(number.phoneId))return atenderPublico(msg,from,number);
+    const unavailable=publico.unavailableReply?.(number.phoneId);
+    if(unavailable)await withWaNumber(number,()=>sendText(from,unavailable,{requireReceipt:!!msg._inboxId})).catch(e=>{if(msg._inboxId)throw e;});
+  }
 
   const MEDIA_TYPES=new Set(['audio','voice','image','document']);
   async function handleMessage(msg) {
@@ -866,6 +912,9 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       if (seen.size > 5000) seen.clear(); // in-memory backstop
       if (db?.claimWaMsg && !(await db.claimWaMsg(msg.id))) return;
     }
+
+    // An extra number has no accounts, no menu and no window of the installation's number.
+    if (msg._number) return prepareForNumber(msg, from);
 
     // Stamps the 24h window BEFORE any routing: from Meta's point of view any
     // inbound reopens the window, including what here falls into the menu, into
@@ -1173,14 +1222,16 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
           // WABA inbound to this webhook; without this filter the harness would
           // answer messages meant for other bots (e.g. a test sent to another
           // business's number was answered by this instance).
+          // An extra number an extension registered is ours too (see publico above).
           const dest = value.metadata?.phone_number_id;
-          if (dest && PHONE_ID() && dest !== PHONE_ID()) {
-            console.warn(`[whatsapp] ignoring inbound addressed to ${dest} (our number is ${PHONE_ID()})`);
+          const extra = !!extraNumber(dest);
+          if (dest && OWN_PHONE_ID() && dest !== OWN_PHONE_ID() && !extra) {
+            console.warn(`[whatsapp] ignoring inbound addressed to ${dest} (our number is ${OWN_PHONE_ID()})`);
             continue;
           }
           if (inbox) continue; // Messages were committed before HTTP ACK; the inbox worker owns them.
           for (const msg of value.messages) {
-            await handleMessage(msg).catch((e) => console.error('[whatsapp] msg:', e?.message ?? e));
+            await handleMessage(extra ? { ...msg, _number: dest } : msg).catch((e) => console.error('[whatsapp] msg:', e?.message ?? e));
           }
         }
       }
@@ -1189,7 +1240,14 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
 
   return {
     process: async payload=>{if(inbox)void pump();return processPayload(payload);},
-    accept: payload=>{if(!inbox||closing)throw Error('WA_INBOX_UNAVAILABLE');return inbox.accept(payload,PHONE_ID());},
+    // Each number's messages are committed under its own id; a retry of the webhook repeats none.
+    accept: async payload=>{
+      if(!inbox||closing)throw Error('WA_INBOX_UNAVAILABLE');
+      const own=await inbox.accept(payload,OWN_PHONE_ID());
+      const addressed=new Set((payload?.entry||[]).flatMap(e=>e.changes||[]).filter(c=>c.value?.messages?.length).map(c=>c.value?.metadata?.phone_number_id));
+      for(const id of extraNumbers())if(addressed.has(id))await inbox.accept(payload,id);
+      return own;
+    },
     // Also runs after a live stop (live-services.mjs): what stop() left waiting in
     // memory is dropped here and reloaded from the inbox by the pump.
     async start(){if(!inbox)return;await pumpPromise;buffers.clear();esperaPublico.clear();loaded.clear();await inbox.acquire();closing=false;void pump();pollTimer=setInterval(()=>void pump(),1000);pollTimer.unref?.();},

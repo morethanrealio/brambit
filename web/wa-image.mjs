@@ -47,20 +47,22 @@ async function baixar(url, saltos = 2) {
   return Buffer.from(await r.arrayBuffer());
 }
 
-const cache = new Map(); // url -> {em, id: Promise<string>}
+const cache = new Map(); // number + url -> {em, id: Promise<string>}
 
 // subir(buffer, mime) returns the media id (uploadMedia from whatsapp.mjs).
-export async function imagemParaWa(url, subir) {
-  const agora = Date.now();
-  let c = cache.get(url);
+// number = the phone number id the upload goes to, when it is not the installation's:
+// a media id is kept for the number it was uploaded to.
+export async function imagemParaWa(url, subir, number = '') {
+  const agora = Date.now(), key = number ? `${number} ${url}` : url;
+  let c = cache.get(key);
   if (!c || agora - c.em > VALIDADE_MS) {
     c = { em: agora, id: baixar(url).then(paraJpegOuPng).then(({ buffer, mime }) => subir(buffer, mime)) };
-    cache.set(url, c);
+    cache.set(key, c);
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   }
   try { return { id: await c.id }; }
   catch (e) {
-    if (cache.get(url) === c) cache.delete(url);
+    if (cache.get(key) === c) cache.delete(key);
     console.warn(`[whatsapp] image will go via link, prep failed: ${e?.message ?? e}`);
     return { link: url };
   }

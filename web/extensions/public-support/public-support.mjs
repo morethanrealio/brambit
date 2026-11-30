@@ -19,6 +19,7 @@ import { HEALTH_GUARDRAIL } from '../../health-guardrail.mjs';
 import { normalizarSaidas, textoDasSaidas, keepLinksToSites, withoutLinksOutside } from './public-support-outputs.mjs';
 import { eventsSchema, measureLinks, inSegment, EVENT_KIND, EVENT_REF_MAX, KINDS_PER_STEP_MAX, FUNNEL_STEPS_MAX } from './public-support-events.mjs';
 import { testContactsSchema, markIfTest } from './public-support-test-contacts.mjs';
+import { handoffSchema, heldNow, HELD_HOURLY_MAX, asModelHistory, PERSON_INSTRUCTION } from './public-support-handoff.mjs';
 
 export const CANAIS_PUBLICOS = ['whatsapp', 'web'];
 export const HISTORICO_MAX = 40;      // contact messages that go back to the model
@@ -107,7 +108,8 @@ export const esquemaPublico = (S) => `
  ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS avatar_max_sessions integer NOT NULL DEFAULT ${AVATAR_MAX_SESSIONS} CHECK (avatar_max_sessions BETWEEN 1 AND ${AVATAR_SESSIONS_MAX});
 ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS conversation_idle_minutes integer CHECK (conversation_idle_minutes BETWEEN 1 AND ${CONVERSATION_IDLE_MAX});
  ALTER TABLE ${S}.public_messages ADD COLUMN IF NOT EXISTS conversation integer NOT NULL DEFAULT 1;
-${eventsSchema(S)}${testContactsSchema(S)}`;
+ ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS wa_number text;
+${eventsSchema(S)}${testContactsSchema(S)}${handoffSchema(S)}`;
 
 const texto = (v, max) => String(v ?? '').replace(/\u0000/g, '').trim().slice(0, max);
 // A note may hold personal data (a name, an e-mail), so it is stored like the
@@ -184,19 +186,23 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return rows[0] || null;
     },
 
-    async contato(agentId, canal, endereco) {
+    // waNumber (WhatsApp only): the number the contact wrote to now, a registered
+    // extra number's id or null for the installation's (wa-numbers.mjs); it is where
+    // a person's reply to the contact leaves from. undefined leaves it as it is.
+    async contato(agentId, canal, endereco, { waNumber } = {}) {
       if (!CANAIS_PUBLICOS.includes(canal)) throw Error('canal público desconhecido: ' + canal);
       const end = texto(endereco, 200);
       if (!end) throw Error('contato sem endereço');
       const chave = chaveDoContato(canal, end);
+      const wrote = waNumber !== undefined;
       const { rows } = await pool.query(
-        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()
-         RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, (xmax = 0) AS novo`,
-        [agentId, canal, chave, encMaybe(end)]);
+        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco${wrote ? ', wa_number' : ''}) VALUES ($1, $2, $3, $4${wrote ? ', $5' : ''})
+         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()${wrote ? ', wa_number = EXCLUDED.wa_number' : ''}
+         RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, ${heldNow()} AS held, (xmax = 0) AS novo`,
+        [agentId, canal, chave, encMaybe(end), ...(wrote ? [waNumber || null] : [])]);
       const r = rows[0];
       if (r.novo && canal === 'whatsapp') await markIfTest(pool, S, r.id, end);
-      return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em };
+      return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em, held: r.held };
     },
 
     // "parar": the assistant stops answering this contact until they send "voltar".
@@ -210,10 +216,11 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // Contact's messages in the last hour (the ones sent to the model are recorded).
-    async mensagensNaUltimaHora(contatoId) {
+    // held: the ones a person holding the conversation got instead (public-support-handoff.mjs).
+    async mensagensNaUltimaHora(contatoId, { held = false } = {}) {
       const { rows } = await pool.query(
         `SELECT count(*)::int AS n FROM ${S}.public_messages
-          WHERE contact_id = $1 AND role = 'user' AND criado_em > now() - interval '1 hour'`, [contatoId]);
+          WHERE contact_id = $1 AND role = 'user' AND held = $2 AND criado_em > now() - interval '1 hour'`, [contatoId, held]);
       return rows[0].n;
     },
 
@@ -221,7 +228,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     async agentMessagesLastHour(agentId, max) {
       const { rows } = await pool.query(
         `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${S}.public_messages m JOIN ${S}.public_contacts c ON c.id = m.contact_id
-          WHERE c.agent_id = $1 AND m.role = 'user' AND m.criado_em > now() - interval '1 hour' LIMIT $2) x`, [agentId, max]);
+          WHERE c.agent_id = $1 AND m.role = 'user' AND NOT m.held AND m.criado_em > now() - interval '1 hour' LIMIT $2) x`, [agentId, max]);
       return rows[0].n;
     },
 
@@ -248,7 +255,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
         `SELECT id, agent_id, canal, endereco, criado_em, ultima_em, parado_em, bloqueado_em FROM ${S}.public_contacts WHERE id = $1`, [contatoId]);
       if (!c) return null;
       const { rows: msgs } = await pool.query(
-        `SELECT role, content, criado_em, conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id`, [contatoId]);
+        `SELECT role, content, criado_em, conversation, sent_by_name IS NOT NULL AS person FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id`, [contatoId]);
       const { rows: notas } = await pool.query(
         `SELECT chave, valor, atualizado_em FROM ${S}.public_contact_state WHERE contact_id = $1 ORDER BY chave`, [contatoId]);
       const { rows: events } = await pool.query(
@@ -258,7 +265,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return {
         contato: { id: c.id, agentId: c.agent_id, canal: c.canal, endereco: decMaybe(c.endereco), criadoEm: c.criado_em, ultimaEm: c.ultima_em, paradoEm: c.parado_em, bloqueadoEm: c.bloqueado_em },
         anotacoes: notas.map((n) => ({ chave: n.chave, valor: readNote(n.valor), atualizadoEm: n.atualizado_em })),
-        mensagens: msgs.map((m) => ({ role: m.role, content: m.content, criadoEm: m.criado_em, conversation: m.conversation })),
+        mensagens: msgs.map((m) => ({ role: m.role, content: m.content, criadoEm: m.criado_em, conversation: m.conversation, ...(m.person ? { fromPerson: true } : {}) })),
         events: events.map((e) => ({ kind: e.kind, ref: e.ref, at: e.at })),
         links: links.map((l) => ({ url: l.url, ref: l.ref, createdAt: l.created_at })),
       };
@@ -302,40 +309,48 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // An owner's assistant's contacts, from newest to oldest, each with its last message
-    // (lastMessage, cut at LAST_MESSAGE_MAX chars). antes = ultima_em of the last one on the previous page.
+    // (lastMessage, cut at LAST_MESSAGE_MAX chars; by = the person who wrote it, when one did). antes = ultima_em of the last one on the previous page.
     // period {from, to} (YYYY-MM-DD, fuso): only the contacts with messages in it, ordered by
     // their last one in it; mensagens and ultimaEm count only that period.
     // segment (public-support-events.mjs inSegment): only some contacts.
-    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null } = {}) {
+    // waNumber: only the WhatsApp contacts who last wrote to that registered number
+    // (wa-numbers.mjs), or, with null, to the installation's; undefined = every contact.
+    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null, waNumber } = {}) {
       const inPeriod = period ? `AND m.criado_em >= ($6::date::timestamp AT TIME ZONE $8) AND m.criado_em < (($7::date + 1)::timestamp AT TIME ZONE $8)` : '';
       const [some, sp] = segment ? inSegment(S, segment, period ? 9 : 6, 'c.id') : ['true', []];
+      const onNumber = waNumber === undefined ? '' : `AND c.canal = 'whatsapp' AND c.wa_number ${waNumber ? `= $${(period ? 9 : 6) + sp.length}` : 'IS NULL'}`;
       const { rows } = await pool.query(
-        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em,
+        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em, c.wa_number,
+                CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
                 (SELECT count(*)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) AS mensagens,
                 (SELECT coalesce(max(m.conversation), 0)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id) AS conversations,
-                last.role AS last_role, last.content AS last_content
+                last.role AS last_role, last.content AS last_content, last.sent_by_name AS last_by
            FROM ${S}.public_contacts c JOIN ${S}.agents a ON a.id = c.agent_id
            ${period ? `JOIN LATERAL (SELECT max(m.criado_em) AS ultima FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) p ON p.ultima IS NOT NULL` : ''}
-           LEFT JOIN LATERAL (SELECT m.role, left(m.content, $5) AS content FROM ${S}.public_messages m
+           LEFT JOIN LATERAL (SELECT m.role, m.sent_by_name, left(m.content, $5) AS content FROM ${S}.public_messages m
                                WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) last ON true
-          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some}
+          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some} ${onNumber}
           ORDER BY ultima_em DESC LIMIT $4`, [agentId, userId, antes, Math.min(Math.max(1, limite | 0), CONTATOS_POR_PAGINA), LAST_MESSAGE_MAX * 2,
-          ...(period ? [period.from, period.to, fuso] : []), ...sp]);
+          ...(period ? [period.from, period.to, fuso] : []), ...sp, ...(waNumber ? [waNumber] : [])]);
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
-        ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content) } } : {}) }));
+        ...(r.wa_number ? { waNumber: r.wa_number } : {}),
+        ...(r.held_at ? { held: { at: r.held_at, byId: r.held_by, by: r.held_by_name } } : {}),
+        ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content), ...(r.last_by ? { by: r.last_by } : {}) } } : {}) }));
     },
 
     // An owner's contact's conversation, in order; antes = id of the oldest message already seen.
-    async conversaDoDono(userId, contatoId, { antes = null, limite = CONVERSA_POR_PAGINA } = {}) {
+    // after = id of the newest one already seen: only what arrived since, oldest first.
+    // by = the person who wrote the message in the assistant's place (public-support-handoff.mjs).
+    async conversaDoDono(userId, contatoId, { antes = null, after = null, limite = CONVERSA_POR_PAGINA } = {}) {
       const { rows } = await pool.query(
-        `SELECT id, role, content, criado_em, conversation FROM (
-           SELECT m.id, m.role, m.content, m.criado_em, m.conversation FROM ${S}.public_messages m
+        `SELECT id, role, content, criado_em, conversation, sent_by_name FROM (
+           SELECT m.id, m.role, m.content, m.criado_em, m.conversation, m.sent_by_name FROM ${S}.public_messages m
              JOIN ${S}.public_contacts c ON c.id = m.contact_id JOIN ${S}.agents a ON a.id = c.agent_id
-            WHERE m.contact_id = $1 AND a.user_id = $2 AND ($3::bigint IS NULL OR m.id < $3)
-            ORDER BY m.id DESC LIMIT $4) t ORDER BY id`,
-        [contatoId, userId, antes, Math.min(Math.max(1, limite | 0), CONVERSA_POR_PAGINA)]);
-      return rows.map((r) => ({ id: Number(r.id), role: r.role, content: r.content, criadoEm: r.criado_em, conversation: r.conversation }));
+            WHERE m.contact_id = $1 AND a.user_id = $2 AND ($3::bigint IS NULL OR m.id < $3) AND ($5::bigint IS NULL OR m.id > $5)
+            ORDER BY m.id ${after == null ? 'DESC' : 'ASC'} LIMIT $4) t ORDER BY id`,
+        [contatoId, userId, antes, Math.min(Math.max(1, limite | 0), CONVERSA_POR_PAGINA), after]);
+      return rows.map((r) => ({ id: Number(r.id), role: r.role, content: r.content, criadoEm: r.criado_em, conversation: r.conversation, ...(r.sent_by_name ? { by: r.sent_by_name } : {}) }));
     },
 
     // LGPD: deletes the contact, the messages and the notes (cascade).
@@ -373,12 +388,13 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
 
     // The model reads its past answers as it wrote them (model_content), not their
     // text version: a history of text versions teaches it to answer in that format.
-    // conversation: only that conversation's messages (null = all).
+    // conversation: only that conversation's messages (null = all). person = a person
+    // wrote it in the assistant's place (asModelHistory turns the rows into what the model takes).
     async historico(contatoId, limite = HISTORICO_MAX, conversation = null) {
       const { rows } = await pool.query(
-        `SELECT role, content FROM (SELECT id, role, coalesce(model_content, content) AS content FROM ${S}.public_messages
+        `SELECT role, content, person FROM (SELECT id, role, coalesce(model_content, content) AS content, sent_by_name IS NOT NULL AS person FROM ${S}.public_messages
            WHERE contact_id = $1 AND ($3::integer IS NULL OR conversation = $3) ORDER BY id DESC LIMIT $2) t ORDER BY id`, [contatoId, limite, conversation]);
-      return rows.map((r) => ({ role: r.role, content: r.content }));
+      return rows.map((r) => ({ role: r.role, content: r.content, ...(r.person ? { person: true } : {}) }));
     },
 
     // The conversation a message arriving now belongs to: the last message's, or the
@@ -392,14 +408,15 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // conversation: the turn's (currentConversation); without it, the last message's.
+    // A message with held: true was recorded while a person held the conversation.
     registrar(contatoId, mensagens, conversation = null) {
       return transacao(async (c) => {
         for (const m of mensagens) {
           const content = texto(m.content, 20000), modelContent = texto(m.modelContent, 20000);
-          await c.query(`INSERT INTO ${S}.public_messages (contact_id, role, content, outputs, event, model_content, conversation)
-             VALUES ($1, $2, $3, $4, $5, $6, coalesce($7::integer, (SELECT conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id DESC LIMIT 1), 1))`,
+          await c.query(`INSERT INTO ${S}.public_messages (contact_id, role, content, outputs, event, model_content, held, conversation)
+             VALUES ($1, $2, $3, $4, $5, $6, $8, coalesce($7::integer, (SELECT conversation FROM ${S}.public_messages WHERE contact_id = $1 ORDER BY id DESC LIMIT 1), 1))`,
             [contatoId, m.role, content, m.outputs?.length ? JSON.stringify(m.outputs) : null, m.event ? JSON.stringify(m.event) : null,
-              modelContent && modelContent !== content ? modelContent : null, conversation]);
+              modelContent && modelContent !== content ? modelContent : null, conversation, m.held === true]);
         }
         await c.query(`UPDATE ${S}.public_contacts SET ultima_em = now() WHERE id = $1`, [contatoId]);
       });
@@ -628,14 +645,15 @@ export function retainedByTool(tools) {
 //   metricHide({agentId}) → names from METRIC_HIDEABLE: the volume boxes this assistant's
 //    dashboard leaves out (e.g. 'messages' when the client is not charged by them);
 //    unknown names are ignored. Slower than METRIC_CARDS_WAIT_MS = nothing hidden this time.
-//   contactProfiles({agentId, language, contacts: [{id, notes}]}) → {[contactId]: [{label, value}]}:
+//   contactProfiles({agentId, language, contacts: [{id, notes, channel, address}]}) → {[contactId]: [{label, value}]}:
 //    what the owner's screen shows about each person (kind of customer, skin
-//    type...), built from that contact's notes. The plugin decides which notes are
-//    profile and how they read, so its technical notes stay hidden. value is short
+//    type...), built from that contact's notes and, for what the plugin keeps by
+//    phone (a customer record), from the channel and the address on it. The plugin
+//    decides which notes are profile and how they read, so its technical notes stay hidden. value is short
 //    text, a number or a list of up to PROFILE_LIST_MAX short texts (the owner can
 //    filter by any one of them); up to PROFILE_FIELDS_MAX fields per contact; slower than
 //    METRIC_CARDS_WAIT_MS = no profile this time.
-//   contactNames({agentId, contacts: [{id, notes}]}) → {[contactId]: text}: the name the
+//   contactNames({agentId, contacts: [{id, notes, channel, address}]}) → {[contactId]: text}: the name the
 //    owner's screen shows for a person the plugin knows (an email they gave, a name), in
 //    place of the channel address; up to CONTACT_NAME_MAX characters. The owner can list
 //    only the named ones. Slower than METRIC_CARDS_WAIT_MS = no names this time.
@@ -643,6 +661,9 @@ export function retainedByTool(tools) {
 //    the plugin's own menu items and templates for the owner's screen, read once
 //    (readPanelCatalog in public-support-panel.mjs has the format). The installation's
 //    admin turns each one on per assistant; they start off.
+//   waListSources, waListRecipients, waListPhone: who a WhatsApp campaign may go to, from
+//    the plugin's own records, and how a number is written in its market (wa-lists.mjs
+//    has the format).
 //   A hook that fails or returns garbage is ignored: the turn proceeds as if there were no plugin.
 //
 // The turn returns {text, saidas?, motivo?, userId, agentId, contatoId}. With
@@ -653,7 +674,7 @@ export function retainedByTool(tools) {
 // stopped contact (silence, nothing recorded) → contact's hourly limit (1 warning
 // per hour, then silence) → assistant's hourly limit, all contacts together →
 // owner's balance → assistant's daily cap.
-export function createAtendimentoPublico({ store, makeProvider, recordUsage, saldo, ferramentas, agora = () => '', gastoDoDia = (id) => store.gastoDoDia(id), runAgent = runAgentPadrao, ganchos = null, prompts = null, events = null, linkBase = () => '', listen = null, markVoice = (t) => t, log = console }) {
+export function createAtendimentoPublico({ store, makeProvider, recordUsage, saldo, ferramentas, agora = () => '', gastoDoDia = (id) => store.gastoDoDia(id), runAgent = runAgentPadrao, ganchos = null, prompts = null, events = null, linkBase = () => '', listen = null, markVoice = (t) => t, campaignNote = null, log = console }) {
   const noEvents = { count: async () => ({ times: 0, people: 0 }), funnel: async (steps) => steps.map(() => 0), top: async () => ({ rows: [], refs: 0 }) };
   const trackFor = (agentId, contactId) => async (kind, ref) => (events ? events.record({ agentId, contactId, kind, ref }) : false);
   const NO_EDITS = { installation: '', written: '', spoken: '' };
@@ -801,7 +822,8 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // place of the text; the result then carries `heard`, its transcript. Without
   // listen (deps) the turn ends with motivo 'audio_off'. markVoice(transcript) is
   // what the model reads (the channel's voice note, voice-input.mjs).
-  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null }) {
+  // waNumber: see store.contato.
+  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber }) {
     const agente = await store.agente(agentId);
     if (!agente?.ativo) return { text: null, motivo: 'inativo' };
     if (audio && !listen) return { text: null, motivo: 'audio_off' };
@@ -811,7 +833,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     // The contact is read INSIDE the queue: an "erase my data" ahead of it deletes
     // the row, and the next turn starts on a new contact.
     return emFila(`${agentId}:${canal}:${texto(endereco, 200)}`, async () => {
-      const contato = await store.contato(agentId, canal, endereco);
+      const contato = await store.contato(agentId, canal, endereco, { waNumber });
       const ident = { userId: agente.user_id, agentId: agente.agent_id, contatoId: contato.id };
       const measured = (saidas) => measureLinks(events, linkBase(), { agentId: agente.agent_id, contactId: contato.id }, saidas, { keepUrl: canal === 'web' })
         .catch((e) => { log.error?.('[publico] measuring links failed:', e?.message ?? e); return saidas; });
@@ -840,6 +862,12 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
         await store.parar(contato.id, false);
         return { text: RESPOSTA_VOLTOU, motivo: 'voltou', ...ident };
       }
+      // A person holds the conversation: the message is recorded for them to read, in
+      // the conversation they took over, and the assistant stays silent.
+      if (contato.held) {
+        if (!(await heldFull(contato))) await store.registrar(contato.id, [{ ...entrada, held: true }], await store.currentConversation(contato.id));
+        return { text: null, motivo: 'held', ...ident };
+      }
       const limited = await hourlyLimit(agente, contato, ident);
       if (limited) return limited;
       const conversation = await store.currentConversation(contato.id, agente.conversation_idle_minutes ?? null);
@@ -850,11 +878,14 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       const credito = await saldo(agente.user_id);
       if (!credito || credito.over !== false) return indisponivel('sem_saldo');
       if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return indisponivel('teto_diario');
-      const history = await store.historico(contato.id, HISTORICO_MAX, conversation);
+      // What a person from the team and the contact wrote to each other while the
+      // conversation was held is part of it (public-support-handoff.mjs).
+      const past = await store.historico(contato.id, HISTORICO_MAX, conversation);
+      const { history, pending, person } = asModelHistory(past);
       const [edited, defaults] = await Promise.all([editedTexts(agente.agent_id), defaultTexts(agente.agent_id)]);
       const texts = { written: edited.written || defaults.written, spoken: defaults.spoken == null ? null : edited.spoken || defaults.spoken };
       const ctx = { agente: { agentId: agente.agent_id, nome: agente.nome }, contato: { id: contato.id, canal: contato.canal, endereco: contato.endereco },
-        canal, mensagem: msg, event: ev, primeira: !history.length, texts,
+        canal, mensagem: msg, event: ev, primeira: !past.length, texts,
         estado: () => store.estado(contato.id), lembrar: (chave, valor) => store.lembrar(contato.id, chave, valor),
         track: trackFor(agente.agent_id, contato.id) };
       if (imagesOnRequest && imagens?.length && (await gancho('photoRequested', ctx))?.requested !== true) {
@@ -870,14 +901,17 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
         return { text: out === prontas ? text : textoDasSaidas(out), saidas: out, motivo: 'roteiro', ...ident };
       }
       const tools = registro(agente, contato, msg);
+      // A campaign this number got lately is not in the history: the assistant is told of it (wa-campaigns.mjs).
+      const campaign = canal === 'whatsapp' && campaignNote
+        ? await Promise.resolve().then(() => campaignNote({ agentId: agente.agent_id, endereco })).catch((e) => { log.error?.('[publico] campaign note failed:', e?.message ?? e); return null; }) : null;
       const system = promptPublico({ nome: agente.nome, base: typeof antes?.instrucoes === 'string' ? antes.instrucoes : texts.written, instrucoes: agente.instrucoes,
-        canal, instrucoesExtras: ferramentas?.instrucoes(new Set(tools.map.keys())) || [], installationPrompt: edited.installation });
+        canal, instrucoesExtras: [...(ferramentas?.instrucoes(new Set(tools.map.keys())) || []), ...(person ? [PERSON_INSTRUCTION] : []), ...(campaign ? [campaign] : [])], installationPrompt: edited.installation });
       let text = '', termination = 'error', modelCalls = 0;
       const toolResults = [];
       const onEvent = (e) => { if (e?.type === 'tool_result') toolResults.push(e); };
       try {
         const images = !ev && Array.isArray(imagens) && imagens.length ? imagens : undefined;
-        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(msg, agora()), images, history, maxSteps: PASSOS_MAX, onEvent, retainedToolResult: retainedByTool(tools) });
+        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(pending ? `${pending}\n\n${msg}` : msg, agora()), images, history, maxSteps: PASSOS_MAX, onEvent, retainedToolResult: retainedByTool(tools) });
         termination = r.termination || 'unknown';
         modelCalls = (r.usages || []).length;
         await recordUsage(r.usages || [], ident);
@@ -909,6 +943,9 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     }).then((r) => (heard === null ? r : { ...r, heard }));
   }
 
+  // A held contact's messages don't reach the model, so only a flood of them is left out.
+  const heldFull = async (contato) => await store.mensagensNaUltimaHora(contato.id, { held: true }) >= HELD_HOURLY_MAX;
+
   async function hourlyLimit(agente, contato, ident) {
     if (await store.mensagensNaUltimaHora(contato.id) >= agente.limite_por_hora) {
       const avisar = await store.avisarLimite(contato.id);
@@ -926,14 +963,20 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // the daily cap), so a flood of audio pays no transcription. A stopped contact
   // gets silence, as for anything but the typed "come back". Nothing is recorded
   // here. → { result } to end the turn, or { heard }.
+  // A held contact's voice message is transcribed for the person to read, under the
+  // same credit and cap; one that can't be is left out in silence, as the assistant is.
   async function hear(agente, contato, ident, audio) {
     if (contato.bloqueadoEm) return { result: { text: null, motivo: 'bloqueado', ...ident } };
     if (contato.paradoEm) return { result: { text: null, motivo: 'parado', ...ident } };
-    const limited = await hourlyLimit(agente, contato, ident);
-    if (limited) return { result: limited };
+    const unheard = (text, motivo) => ({ result: contato.held ? { text: null, motivo: 'held', ...ident } : { text, motivo, ...ident } });
+    if (contato.held) { if (await heldFull(contato)) return unheard(); }
+    else {
+      const limited = await hourlyLimit(agente, contato, ident);
+      if (limited) return { result: limited };
+    }
     const credito = await saldo(agente.user_id);
-    if (!credito || credito.over !== false) return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'sem_saldo', ...ident } };
-    if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'teto_diario', ...ident } };
+    if (!credito || credito.over !== false) return unheard(RESPOSTA_INDISPONIVEL, 'sem_saldo');
+    if (await gastoDoDia(agente.agent_id) >= agente.teto_diario_usd) return unheard(RESPOSTA_INDISPONIVEL, 'teto_diario');
     try {
       const { text: said, usage } = await listen(audio);
       if (usage) await recordUsage([usage], ident);
@@ -941,7 +984,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       return heard ? { heard } : { result: { text: null, motivo: 'vazia', heard: '', ...ident } };
     } catch (e) {
       log.error?.('[publico] transcription failed:', e?.message ?? e);
-      return { result: { text: RESPOSTA_INDISPONIVEL, motivo: 'audio_failed', ...ident } };
+      return unheard(RESPOSTA_INDISPONIVEL, 'audio_failed');
     }
   }
 

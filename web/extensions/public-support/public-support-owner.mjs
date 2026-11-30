@@ -19,6 +19,7 @@ import { EVENTS_PATH, eventsCsv, csvCell } from './public-support-events.mjs';
 import { normalizaIdioma, defaultLanguage } from '../../locale.mjs';
 import { TEST_CONTACTS_PATH, TEST_CONTACTS_MAX, normalizeTestContact } from './public-support-test-contacts.mjs';
 import { TEMPLATE_BODY_MAX } from './public-support-panel.mjs';
+import { HANDOFF_PATH, REPLY_PATH, REPLY_MAX } from './public-support-handoff.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const uuid = (v) => (UUID.test(String(v || '')) ? String(v) : null);
@@ -47,6 +48,13 @@ const profileFilter = (url) => {
   if (!field && !named) return null;
   const value = url.searchParams.get('value') ?? '';
   return (c) => (!named || !!c.name) && (!field || c.profile.some((f) => f.label === field && fieldValues(f).includes(value)));
+};
+// ?number= (the WhatsApp number the contact last wrote to): a registered number's id,
+// or `own` for the installation's → what store.contatosDoDono takes as waNumber;
+// undefined without the filter.
+const numberFilter = (url) => {
+  const n = url.searchParams.get('number');
+  return n === 'own' ? null : /^\d{5,30}$/.test(n ?? '') ? n : undefined;
 };
 const profilesCsv = (contatos) => {
   const labels = [...new Set(contatos.flatMap((c) => c.profile.map((f) => f.label)))];
@@ -119,16 +127,21 @@ export function camposDaConfig(b = {}) {
 // metricCards({agentId, contactId?, days, from, to, language}) → the plugin's cards (public-support.mjs); language = the page's (?lang).
 // metricHide({agentId}) → the volume boxes the plugin hides for that assistant (public-support.mjs).
 // metricSegment({agentId, language}) → the plugin's dashboard filter or null (public-support.mjs).
-// contactProfiles({agentId, language, contacts: [{id, notes}]}) → the plugin's profile of each contact (public-support.mjs).
-// contactNames({agentId, contacts: [{id, notes}]}) → the plugin's name for each contact it knows (public-support.mjs).
+// contactProfiles({agentId, language, contacts: [{id, notes, channel, address}]}) → the plugin's profile of each contact (public-support.mjs).
+// contactNames({agentId, contacts: [{id, notes, channel, address}]}) → the plugin's name for each contact it knows (public-support.mjs).
 // activity (client-area-activity.mjs) = the access log; each route below records its action there.
 // events (public-support-events.mjs) = what the plugin recorded and the link clicks, as a spreadsheet
 // and as the metrics' click count.
 // testContacts (public-support-test-contacts.mjs) = who the metrics leave out, kept by the owner and area admins.
 // panel (public-support-panel.mjs) = the menu items and templates each assistant's panel shows; a route of
 // an item that is off answers 404, as for an assistant you cannot reach. null = every item on, no templates.
+// handoff (public-support-handoff.mjs) = a person takes a contact's conversation over from the assistant.
+// whatsappReply = { enabled(), windowMs, send(to, text, {userId, agentId}) }: how what that person writes
+// reaches a contact on the installation's number; null = it can't.
+// numbers(agentId) → [{phoneId, label}] = the extra WhatsApp numbers the assistant answers (wa-numbers.mjs):
+// with any, the contact list filters by the number each contact wrote to.
 export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooManyRequests, agenteDoNumero, available = async () => true,
-  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null }) {
+  prompts = null, defaultTexts = async () => ({ written: '', spoken: null }), avatar = null, areas = null, metrics = null, metricCards = async () => [], metricHide = async () => [], metricSegment = async () => null, contactProfiles = async () => ({}), contactNames = async () => ({}), activity = null, events = null, testContacts = null, panel = null, handoff = null, whatsappReply = null, numbers = async () => [] }) {
   // Wraps each route: session, no cache, request limit and no-detail error.
   const rota = (metodo, caminho, tratar) => rotas.registrar(metodo, caminho, async (req, res, url, ctx) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -159,17 +172,18 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
   // Contacts with each one's profile and name, as the plugin reads their notes (in the page's language).
   const withProfiles = async (acc, language, contatos) => {
     const notes = await store.notesOf(contatos.map((c) => c.id));
-    const contacts = contatos.map((c) => ({ id: c.id, notes: notes[c.id] }));
+    const contacts = contatos.map((c) => ({ id: c.id, notes: notes[c.id], channel: c.canal, address: c.endereco }));
     const [profiles, names] = await Promise.all([contactProfiles({ agentId: acc.agentId, language, contacts }),
       contactNames({ agentId: acc.agentId, contacts })]);
     return contatos.map((c) => ({ ...c, profile: profiles[c.id] || [], ...(names[c.id] ? { name: names[c.id] } : {}) }));
   };
   // The assistant's contacts from the newest (or from before `antes`), page by page,
   // with their profiles: those `keep` takes, up to `max`, out of at most PROFILE_SCAN_MAX.
-  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity } = {}) => {
+  // waNumber: see store.contatosDoDono.
+  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity, waNumber } = {}) => {
     const out = [];
     for (let seen = 0, cursor = antes; out.length < max && seen < PROFILE_SCAN_MAX;) {
-      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor });
+      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor, waNumber });
       for (const c of await withProfiles(acc, language, page)) if (keep(c) && out.length < max) out.push(c);
       if (page.length < CONTATOS_POR_PAGINA) break;
       seen += page.length; cursor = new Date(page.at(-1).ultimaEm).toISOString();
@@ -262,25 +276,29 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
 
   // Newest first, a page at a time; ?limit= for a shorter page (the dashboard's latest ones),
   // ?days= or ?from=&to= (metricRange) for only the contacts with messages in that period,
-  // ?segment= (segmentOf) for only one side of the plugin's filter.
+  // ?segment= (segmentOf) for only one side of the plugin's filter, ?number= (numberFilter)
+  // for only who wrote to one WhatsApp number.
   rota('GET', '/api/publico/contatos', async ({ res, url, user }) => {
     const acc = await agentAccess(user, url.searchParams.get('agente'));
     if (!acc || !(await moduleOn(acc, 'dashboard', 'conversations'))) return naoAchei(res);
     const antes = url.searchParams.get('antes');
     const quando = antes && !Number.isNaN(Date.parse(antes)) ? new Date(antes).toISOString() : null;
-    const language = pageLanguage(url), keep = profileFilter(url);
+    const language = pageLanguage(url), keep = profileFilter(url), waNumber = numberFilter(url);
     const hasPeriod = ['days', 'from', 'to'].some((k) => url.searchParams.has(k));
     const period = hasPeriod ? metricRange(url.searchParams, todayIn()) : null;
     if (hasPeriod && !period) return badPeriod(res);
     const { segment } = await segmentOf(acc, url, language);
     // With a profile filter, a page is the next contacts it keeps.
-    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA })
-      : await withProfiles(acc, language, await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: quando, limite: Number(url.searchParams.get('limit')) || undefined, period, segment }));
-    return send(res, 200, { contatos });
+    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA, waNumber })
+      : await withProfiles(acc, language, await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: quando, limite: Number(url.searchParams.get('limit')) || undefined, period, segment, waNumber }));
+    // Who wrote to an extra number carries the name people here gave it.
+    const labels = contatos.some((c) => c.waNumber) ? new Map((await numbers(acc.agentId)).map((n) => [n.phoneId, n.label])) : null;
+    return send(res, 200, { contatos: contatos.map(({ waNumber: on, ...c }) => (labels?.get(on) ? { ...c, numberLabel: labels.get(on) } : c)) });
   });
 
   // The filter's options: each profile field the contacts have, with its values, most common
   // first, and how many contacts the plugin names (the "named only" box shows when any).
+  // numbers = the assistant's extra WhatsApp numbers, when it has any (the ?number= filter).
   rota('GET', PROFILES_PATH, async ({ res, url, user }) => {
     const acc = await agentAccess(user, url.searchParams.get('agent'));
     if (!acc || !(await moduleOn(acc, 'conversations'))) return naoAchei(res);
@@ -293,8 +311,10 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
         for (const v of fieldValues(f)) counts.set(v, (counts.get(v) ?? 0) + 1);
       }
     }
+    const extra = (await numbers(acc.agentId)).map((n) => ({ id: n.phoneId, label: n.label }));
     return send(res, 200, { named, fields: [...fields].map(([label, counts]) => ({ label,
-      values: [...counts].sort((a, b) => b[1] - a[1]).slice(0, PROFILE_VALUES_MAX).map(([value, count]) => ({ value, count })) })) });
+      values: [...counts].sort((a, b) => b[1] - a[1]).slice(0, PROFILE_VALUES_MAX).map(([value, count]) => ({ value, count })) })),
+      ...(extra.length ? { numbers: extra } : {}) });
   });
 
   // The contacts' profiles as a spreadsheet (only those the filter keeps, when there is one):
@@ -303,9 +323,9 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     const acc = await agentAccess(user, url.searchParams.get('agent'));
     if (!acc || !(await moduleOn(acc, 'conversations'))) return naoAchei(res);
     if (!canEdit(acc.role)) return forbidden(res);
-    const keep = profileFilter(url);
-    const contatos = await scanProfiles(acc, pageLanguage(url), keep ? { keep } : {});
-    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep });
+    const keep = profileFilter(url), waNumber = numberFilter(url);
+    const contatos = await scanProfiles(acc, pageLanguage(url), { ...(keep ? { keep } : {}), waNumber });
+    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep || waNumber !== undefined });
     res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="profiles-${acc.agentId}.csv"` });
     return res.end('\ufeff' + profilesCsv(contatos));
   });
@@ -314,9 +334,14 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     const c = await contatoDoPedido(user, url.searchParams.get('contato'));
     if (!c) return naoAchei(res);
     const antes = Number(url.searchParams.get('antes'));
-    // Opening it is the first page; paging back through it is the same opening.
-    if (!url.searchParams.has('antes')) await record(user, c, 'conversation_opened');
-    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null }) });
+    const after = Number(url.searchParams.get('after'));
+    const since = Number.isSafeInteger(after) && after > 0 ? after : null;
+    // Opening it is the first page; paging back through it, or asking what arrived
+    // since (after), is the same opening.
+    if (!url.searchParams.has('antes') && since == null) await record(user, c, 'conversation_opened');
+    // held = who holds the conversation now, for the open one to follow it.
+    return send(res, 200, { mensagens: await store.conversaDoDono(c.ownerId, c.contatoId, { antes: Number.isSafeInteger(antes) && antes > 0 ? antes : null, after: since }),
+      ...(handoff ? { held: (await handoff.contact(c.contatoId))?.held ?? null } : {}) });
   });
 
   rota('POST', '/api/publico/bloquear', async ({ req, res, user }) => {
@@ -330,6 +355,62 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     if (b.bloqueado) avatar?.contactClosed(contatoId);
     await record(user, c, b.bloqueado ? 'contact_blocked' : 'contact_unblocked');
     return send(res, 200, { ok: true, bloqueado: b.bloqueado });
+  });
+
+  // A person takes the contact's conversation over from the assistant (held: true) or
+  // hands it back (public-support-handoff.mjs).
+  if (handoff) rota('POST', HANDOFF_PATH, async ({ req, res, user }) => {
+    const b = await readBody(req);
+    const c = await contatoDoPedido(user, b.contactId);
+    if (!c) return naoAchei(res);
+    if (!canEdit(c.role)) return forbidden(res);
+    if (typeof b.held !== 'boolean') return send(res, 400, { error: 'held_required' });
+    if (!b.held) {
+      if (await handoff.release(c.contatoId)) await record(user, c, 'conversation_released');
+      return send(res, 200, { ok: true, held: null });
+    }
+    const held = await handoff.take(c.contatoId, user);
+    if (!held) return send(res, 409, { error: 'contact_blocked' });
+    avatar?.contactClosed(c.contatoId);
+    await record(user, c, 'conversation_taken');
+    return send(res, 200, { ok: true, held });
+  });
+
+  // What the person holding a conversation writes to the contact. It leaves on the
+  // contact's channel first and is recorded once it left. On WhatsApp a free text
+  // only reaches a contact who wrote within whatsappReply.windowMs: Meta takes a
+  // later one and drops it, so it is refused here. On the web the visitor's page
+  // reads it from the conversation.
+  if (handoff) rota('POST', REPLY_PATH, async ({ req, res, user }) => {
+    const b = await readBody(req);
+    const c = await contatoDoPedido(user, b.contactId);
+    if (!c) return naoAchei(res);
+    if (!canEdit(c.role)) return forbidden(res);
+    const text = typeof b.text === 'string' ? b.text.trim() : '';
+    if (!text || text.length > REPLY_MAX) return send(res, 400, { error: 'text_invalid' });
+    const contact = await handoff.contact(c.contatoId);
+    if (!contact) return naoAchei(res);
+    if (contact.blocked) return send(res, 409, { error: 'contact_blocked' });
+    if (contact.stopped) return send(res, 409, { error: 'contact_stopped' });
+    if (!contact.held) return send(res, 409, { error: 'not_held' });
+    let partial = false;
+    if (contact.channel === 'whatsapp') {
+      // The reply leaves through the number the contact wrote to: an extra number of
+      // this assistant that is still registered, or the installation's.
+      const number = contact.waNumber ? whatsappReply?.number?.(contact.waNumber, c.agentId) ?? null : null;
+      if (!whatsappReply?.enabled() || (contact.waNumber ? !number : agenteDoNumero() !== c.agentId)) return send(res, 409, { error: 'channel_unavailable' });
+      if (!contact.lastInboundAt || Date.now() - new Date(contact.lastInboundAt).getTime() >= whatsappReply.windowMs) return send(res, 409, { error: 'window_closed' });
+      try { await whatsappReply.send(contact.address, text, { userId: c.ownerId, agentId: c.agentId, ...(number ? { number } : {}) }); }
+      catch (e) {
+        // A long text goes out in parts: when some left, the contact read them, so it is recorded.
+        if (!e?.wamids?.length) return fail(res, 502, 'not_delivered', e);
+        partial = true;
+      }
+    }
+    const message = await handoff.reply(c.contatoId, user, text);
+    if (!message) return naoAchei(res);
+    await record(user, c, 'reply_sent');
+    return send(res, 200, { ok: true, message, ...(partial ? { partial: true } : {}) });
   });
 
   rota('POST', '/api/publico/apagar', async ({ req, res, user }) => {

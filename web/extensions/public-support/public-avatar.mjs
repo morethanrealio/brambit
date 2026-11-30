@@ -96,7 +96,7 @@ export function createPublicAvatarStore(pool, { S = 'mtr_harness', fuso = defaul
     },
 
     latestReply: async (contactId) => (await pool.query(
-      `SELECT id, content, outputs FROM ${S}.public_messages WHERE contact_id = $1 AND role = 'assistant' ORDER BY id DESC LIMIT 1`,
+      `SELECT id, content, outputs FROM ${S}.public_messages WHERE contact_id = $1 AND role = 'assistant' AND sent_by_name IS NULL ORDER BY id DESC LIMIT 1`,
       [contactId])).rows[0] || null,
 
     // The assistant's face time with visitors since midnight (timezone), in seconds.

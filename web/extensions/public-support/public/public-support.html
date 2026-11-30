@@ -40,7 +40,7 @@
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px;margin:0 0 18px;}
   .card h2{font-size:16px;margin:0 0 12px;}
   label{display:block;font-size:13.5px;color:var(--mut);margin:12px 0 4px;}
-  input[type=number],input[type=text],input[type=date],select,textarea{width:100%;border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px;font:inherit;font-size:14.5px;background:var(--field);color:var(--txt);}
+  input[type=number],input[type=text],input[type=password],input[type=date],select,textarea{width:100%;border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px;font:inherit;font-size:14.5px;background:var(--field);color:var(--txt);}
   textarea{min-height:140px;resize:vertical;}
   .row{display:flex;gap:14px;flex-wrap:wrap;}
   .row>div{flex:1;min-width:160px;}
@@ -86,11 +86,16 @@
   .ficha .k{color:var(--mut);}
   .tag{display:inline-block;font-size:11.5px;border-radius:6px;padding:0 6px;margin-left:6px;background:var(--line2);color:var(--mut);}
   .tag.blq{background:var(--err-soft);color:var(--err);}
+  .tag.held{background:var(--soft);color:var(--warn-txt);}
   .conversa{max-height:max(340px,calc(100vh - 330px));overflow:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px;}
   .bolha{max-width:82%;padding:8px 11px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;font-size:14.5px;}
   .bolha.user{align-self:flex-start;background:var(--field);border:1px solid var(--line);}
   .bolha.assistant{align-self:flex-end;background:var(--bubble);}
   .bolha .hora{display:block;font-size:11.5px;color:var(--mut2);margin-top:3px;}
+  .bolha.person{background:var(--soft);border:1px solid var(--warn-line);}
+  .reply{display:flex;gap:8px;align-items:flex-end;margin-top:10px;}
+  .reply textarea{min-height:44px;height:64px;}
+  #heldNote{margin-top:10px;}
   .vazio{color:var(--mut);font-size:14px;}
   .divider{align-self:stretch;text-align:center;font-size:12px;color:var(--mut2);border-top:1px solid var(--line);padding-top:4px;margin-top:6px;}
   .espaco{margin-top:8px;}
@@ -353,6 +358,7 @@
         <div class="inline">
           <select id="pfField"></select>
           <select id="pfValue" class="hidden" aria-labelledby="pfLabel"></select>
+          <select id="pfNumber" class="hidden" data-i18n-aria-label="public_service_page.number_filter" aria-label="WhatsApp number"></select>
           <a class="btn ghost hidden" id="profilesCsv" href="#" download data-i18n="public_service_page.profile_download">Download spreadsheet (CSV)</a>
         </div>
         <label id="pfNamedBox" class="hidden"><input type="checkbox" id="pfNamed"> <span data-i18n="public_service_page.profile_named_only">Only identified contacts</span></label>
@@ -380,7 +386,13 @@
         </div>
         <div class="acoes topo"><button class="btn ghost hidden" id="anteriores" data-i18n="public_service_page.earlier">Earlier messages</button></div>
         <div id="conversa" class="conversa"></div>
+        <div id="heldNote" class="warn hidden"></div>
+        <form id="replyForm" class="reply hidden">
+          <textarea id="replyText" maxlength="4000" data-i18n-placeholder="public_service_page.reply_placeholder" data-i18n-aria-label="public_service_page.reply_placeholder" placeholder="Write to the contact" aria-label="Write to the contact"></textarea>
+          <button class="btn primary" id="replySend" data-i18n="public_service_page.reply_send">Send</button>
+        </form>
         <div class="acoes">
+          <button class="btn ghost hidden" id="handoff"></button>
           <button class="btn ghost" id="bloquear"></button>
           <a class="btn ghost" id="exportar" href="#" download data-i18n="public_service_page.export">Export data</a>
           <button class="btn danger" id="apagar" data-i18n="public_service_page.delete">Delete contact</button>
@@ -428,6 +440,7 @@
 
 <script type="application/json" data-i18n-texts="public_service_page"></script>
 <script type="application/json" data-i18n-texts="text_history"></script>
+<script type="application/json" data-i18n-texts="wa_campaigns"></script>
 <script src="/page-texts.js"></script>
 <script src="/text-history.js"></script>
 <script nonce="__CSP_NONCE__">
@@ -435,6 +448,7 @@
   var $ = function(id){ return document.getElementById(id); };
   var t = window.pageText, NO_SESSION = 'no-session';
   var agentes = [], agenteAtual = null, contatos = [], contatoAtual = null, maisAntiga = null, topConversation = null, textsFor = null;
+  var newest = null, bottomConversation = null, refreshing = false, REFRESH_MS = 10000;
   function msg(el, t, cls){ el.textContent = t || ''; el.className = 'msg' + (cls ? ' ' + cls : ''); }
   function quando(d){ try { return new Date(d).toLocaleString(document.documentElement.lang, { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }); } catch(e){ return ''; } }
   function pedir(caminho, corpo){
@@ -993,11 +1007,13 @@
 
   // The profile filter: the fields and values the contacts have; the list and the
   // spreadsheet follow what is picked. Hidden while the plugin gives no profile.
+  // With extra WhatsApp numbers, also the number the contact wrote to.
   var PROFILES = '/api/public-support/profiles', profileFields = [];
   function option(value, text){ var o = el('option', null, text); o.value = value; return o; }
   function profileQuery(){
     var f = $('pfField').value, named = $('pfNamed').checked ? '&named=1' : '';
-    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named;
+    var number = $('pfNumber').value ? '&number=' + encodeURIComponent($('pfNumber').value) : '';
+    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named + number;
   }
   function updateProfilesCsv(){
     $('profilesCsv').href = '/api/public-support/profiles.csv?agent=' + encodeURIComponent(agenteAtual.agentId)
@@ -1008,15 +1024,22 @@
     profileFields = []; $('pfField').textContent = ''; $('pfValue').textContent = '';
     $('pfValue').classList.add('hidden'); $('profileFilter').classList.add('hidden');
     $('pfNamed').checked = false; $('pfNamedBox').classList.add('hidden');
+    $('pfNumber').textContent = ''; $('pfNumber').classList.add('hidden');
     pedir(PROFILES + '?agent=' + encodeURIComponent(id) + '&lang=' + encodeURIComponent(document.documentElement.lang)).then(function(j){
-      if (agenteAtual.agentId !== id || $('pfField').value || $('pfNamed').checked) return;
+      if (agenteAtual.agentId !== id || $('pfField').value || $('pfNamed').checked || $('pfNumber').value) return;
       profileFields = j.fields || [];
+      var numbers = j.numbers || [];
+      if (numbers.length) {
+        $('pfNumber').appendChild(option('', t('number_filter_all'))); $('pfNumber').appendChild(option('own', t('number_filter_own')));
+        numbers.forEach(function(n){ $('pfNumber').appendChild(option(n.id, n.label)); });
+      }
+      $('pfNumber').classList.toggle('hidden', !numbers.length);
       $('pfField').appendChild(option('', t('profile_filter_all')));
       profileFields.forEach(function(f){ $('pfField').appendChild(option(f.label, f.label)); });
       $('profilesCsv').classList.toggle('hidden', !canEdit());
       $('pfLabel').classList.toggle('hidden', !profileFields.length); $('pfField').classList.toggle('hidden', !profileFields.length);
       $('pfNamedBox').classList.toggle('hidden', !j.named);
-      $('profileFilter').classList.toggle('hidden', !profileFields.length && !j.named);
+      $('profileFilter').classList.toggle('hidden', !profileFields.length && !j.named && !numbers.length);
       updateProfilesCsv();
     }).catch(function(){});
   }
@@ -1030,6 +1053,7 @@
   });
   $('pfValue').addEventListener('change', reloadContacts);
   $('pfNamed').addEventListener('change', reloadContacts);
+  $('pfNumber').addEventListener('change', reloadContacts);
 
   function carregarContatos(){
     var antes = contatos.length ? contatos[contatos.length - 1].ultimaEm : null;
@@ -1048,18 +1072,20 @@
     var top = el('div', 'top'), who = el('div', 'end', c.name || c.endereco);
     if (c.name) who.title = c.endereco;
     if (c.bloqueadoEm) who.appendChild(el('span', 'tag blq', t('blocked_tag')));
+    else if (c.held) who.appendChild(el('span', 'tag', t('held_tag'))).classList.add('held');
     else if (c.paradoEm) who.appendChild(el('span', 'tag', t('stopped_tag')));
     top.appendChild(who); top.appendChild(el('div', 'when', quando(c.ultimaEm)));
     d.appendChild(top);
     // The last message, sent or received, already cut by the server.
     if (c.lastMessage) {
       var last = el('div', 'last');
-      if (c.lastMessage.role === 'assistant') last.appendChild(el('span', 'from', t('last_from_assistant') + ' '));
+      if (c.lastMessage.role === 'assistant') last.appendChild(el('span', 'from', (c.lastMessage.by ? c.lastMessage.by + ':' : t('last_from_assistant')) + ' '));
       last.appendChild(document.createTextNode(c.lastMessage.text));
       d.appendChild(last);
     }
     var meta = t('message_count', { count: c.mensagens });
     if (c.conversations > 1) meta += ' · ' + t('conversation_count', { count: c.conversations });
+    if (c.numberLabel) meta += ' · ' + c.numberLabel;
     d.appendChild(el('div', 'meta', meta));
     d.addEventListener('click', function(){ abrirConversa(c); });
     $('contatos').appendChild(d);
@@ -1073,16 +1099,50 @@
   // messages are in (before that the page may be too short to scroll that far).
   function bringConversation(){ if (window.matchMedia('(max-width:760px)').matches) $('convTitulo').scrollIntoView({ block: 'start' }); }
   function channelName(c){ return c.canal === 'web' ? t('metric_channel_web') : c.canal === 'whatsapp' ? 'WhatsApp' : c.canal; }
+  function redrawContacts(c){
+    $('contatos').textContent = ''; contatos.forEach(desenharContato);
+    Array.prototype.forEach.call(document.querySelectorAll('.ct'), function(x){ x.classList.toggle('sel', x.dataset.id === c.id); });
+  }
+  // A person took the open conversation over (public-support-handoff.mjs): who, the
+  // button that takes it or hands it back, and the box to write to the contact.
+  function drawHeld(){
+    var c = contatoAtual, editor = canEdit();
+    $('heldNote').textContent = c.held ? (c.held.by ? t('held_by', { name: c.held.by }) : t('held_by_someone')) : '';
+    $('heldNote').classList.toggle('hidden', !c.held);
+    $('handoff').textContent = c.held ? t('hand_back') : t('take_over');
+    $('handoff').classList.toggle('hidden', !editor || (!!c.bloqueadoEm && !c.held));
+    $('replyForm').classList.toggle('hidden', !editor || !c.held || !!c.bloqueadoEm);
+  }
+  function sameHolder(a, b){ return (a ? a.byId + '|' + a.at : '') === (b ? b.byId + '|' + b.at : ''); }
+  function followHeld(c, held){
+    if (held === undefined || sameHolder(c.held, held)) return;
+    c.held = held || undefined; drawHeld(); redrawContacts(c);
+  }
+  function bubble(m){
+    var b = el('div', 'bolha ' + (m.role === 'user' ? 'user' : 'assistant'), m.content);
+    if (m.role !== 'user' && m.by) b.classList.add('person');
+    b.appendChild(el('span', 'hora', (m.by ? m.by + ' · ' : '') + quando(m.criadoEm)));
+    return b;
+  }
+  // A message newer than the ones shown goes at the end.
+  function appendMessage(m){
+    var box = $('conversa');
+    if (newest !== null && m.id <= newest) return;
+    if (bottomConversation !== null && m.conversation !== bottomConversation) box.appendChild(el('div', 'divider', t('conversation_number', { n: m.conversation })));
+    box.appendChild(bubble(m));
+    newest = m.id; bottomConversation = m.conversation;
+  }
   function abrirConversa(c){
-    contatoAtual = c; maisAntiga = null; topConversation = null;
+    contatoAtual = c; maisAntiga = null; topConversation = null; newest = null; bottomConversation = null;
     Array.prototype.forEach.call(document.querySelectorAll('.ct'), function(x){ x.classList.toggle('sel', x.dataset.id === c.id); });
     $('convTitulo').textContent = c.name || c.endereco;
-    $('convSub').textContent = (c.name ? c.endereco + ' · ' : '') + channelName(c);
+    $('convSub').textContent = (c.name ? c.endereco + ' · ' : '') + channelName(c) + (c.numberLabel ? ' · ' + c.numberLabel : '');
     $('convVazia').classList.add('hidden'); $('convBox').classList.remove('hidden');
     bringConversation();
     $('conversa').textContent = ''; msg($('convMsg'), '');
     $('bloquear').textContent = c.bloqueadoEm ? t('unblock') : t('block');
     $('exportar').href = '/api/publico/exportar?contato=' + encodeURIComponent(c.id);
+    $('replyText').value = ''; drawHeld();
     carregarMensagens(true);
     drawProfile(c);
     loadContactMetrics(c);
@@ -1098,10 +1158,10 @@
       var divider = function(m){ box.insertBefore(el('div', 'divider', t('conversation_number', { n: m.conversation })), topo); };
       ms.forEach(function(m, i){
         if (i > 0 && ms[i - 1].conversation !== m.conversation) divider(m);
-        var b = el('div', 'bolha ' + (m.role === 'user' ? 'user' : 'assistant'), m.content);
-        b.appendChild(el('span', 'hora', quando(m.criadoEm)));
-        box.insertBefore(b, topo);
+        box.insertBefore(bubble(m), topo);
       });
+      if (primeira && ms.length) { newest = ms[ms.length - 1].id; bottomConversation = ms[ms.length - 1].conversation; }
+      followHeld(c, j.held);
       if (ms.length && topConversation !== null && ms[ms.length - 1].conversation !== topConversation) divider({ conversation: topConversation });
       if (ms.length) topConversation = ms[0].conversation;
       if (primeira && !ms.length) box.appendChild(el('div', 'vazio', t('no_messages')));
@@ -1111,6 +1171,54 @@
   }
   $('anteriores').addEventListener('click', function(){ carregarMensagens(false); });
 
+  // The open conversation follows what arrives and who holds it, while the tab is in view.
+  function refreshConversation(){
+    var c = contatoAtual;
+    if (!c || newest === null || refreshing || document.hidden) return;
+    refreshing = true;
+    pedir('/api/publico/conversa?contato=' + encodeURIComponent(c.id) + '&after=' + newest).then(function(j){
+      if (contatoAtual !== c) return;
+      var box = $('conversa'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      (j.mensagens || []).forEach(appendMessage);
+      if (atEnd) box.scrollTop = box.scrollHeight;
+      followHeld(c, j.held);
+    }).catch(function(){}).then(function(){ refreshing = false; });
+  }
+  setInterval(refreshConversation, REFRESH_MS);
+
+  function handoffError(e){ return e.code && t('handoff_error_' + e.code) !== 'handoff_error_' + e.code ? t('handoff_error_' + e.code) : e.message; }
+  $('handoff').addEventListener('click', function(){
+    var c = contatoAtual, b = this, take = !c.held;
+    b.disabled = true;
+    pedir('/api/publico/handoff', { contactId: c.id, held: take }).then(function(j){
+      c.held = j.held || undefined;
+      if (contatoAtual === c) { drawHeld(); msg($('convMsg'), take ? t('taken') : t('released'), 'ok'); if (take) $('replyText').focus(); }
+      redrawContacts(contatoAtual || c);
+    }).catch(function(e){ msg($('convMsg'), handoffError(e), 'err'); }).then(function(){ b.disabled = false; });
+  });
+  $('replyForm').addEventListener('submit', function(ev){
+    ev.preventDefault();
+    var c = contatoAtual, b = $('replySend'), text = $('replyText').value.trim();
+    if (!text) return;
+    b.disabled = true;
+    pedir('/api/publico/reply', { contactId: c.id, text: text }).then(function(j){
+      if (contatoAtual !== c) return;
+      var empty = $('conversa').querySelector('.vazio'); if (empty) empty.remove();
+      appendMessage(j.message);
+      $('conversa').scrollTop = $('conversa').scrollHeight;
+      $('replyText').value = '';
+      msg($('convMsg'), j.partial ? t('reply_partial') : '', j.partial ? 'err' : '');
+    }).catch(function(e){
+      msg($('convMsg'), handoffError(e), 'err');
+      // Handed back or gone back to the assistant meanwhile: show it as it is now.
+      if (e.code === 'not_held' && contatoAtual === c) followHeld(c, null);
+    }).then(function(){ b.disabled = false; });
+  });
+  // Enter sends, Shift+Enter breaks the line.
+  $('replyText').addEventListener('keydown', function(ev){
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $('replySend').click(); }
+  });
+
   $('bloquear').addEventListener('click', function(){
     var c = contatoAtual, b = this, bloquear = !c.bloqueadoEm;
     b.disabled = true;
@@ -1118,8 +1226,7 @@
       c.bloqueadoEm = bloquear ? new Date().toISOString() : null;
       b.textContent = bloquear ? t('unblock') : t('block');
       msg($('convMsg'), bloquear ? t('blocked') : t('unblocked'), 'ok');
-      $('contatos').textContent = ''; contatos.forEach(desenharContato);
-      Array.prototype.forEach.call(document.querySelectorAll('.ct'), function(x){ x.classList.toggle('sel', x.dataset.id === c.id); });
+      drawHeld(); redrawContacts(c);
     }).catch(function(e){ msg($('convMsg'), e.message, 'err'); }).then(function(){ b.disabled = false; });
   });
 
