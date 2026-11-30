@@ -113,7 +113,7 @@ import { curationToolSchema, curationToolHelp, prepareCurationChange, describeCu
 import { sendCurationChannel } from './curation-delivery.mjs';
 import { emailSearchToolSchema, emailSearchToolHelp, prepareEmailSearchChange, describeEmailSearch, editableEmailSearch, pruneEmailSearchTools, normalizeEmailSearchConfig } from './email-search-config.mjs';
 import { deliverAsaasReceipt } from './asaas-receipt-delivery.mjs';
-import { executeEmailSearch, emailSearchPromptBlock, emailSearchFailureBlock, describeEmailSearchTest } from './email-search-runtime.mjs';
+import { executeEmailSearch, describeEmailSearchTest } from './email-search-runtime.mjs';
 
 // Typed routine (curation OR email search): the two "prepare" steps run in sequence,
 // each validates what's its own and throws in pt-BR; the returned config is the
@@ -129,7 +129,8 @@ import { curationStore } from './db.mjs';
 import { normalizeCurationConfig, curationPrompt, curationRepairPrompt, preferCurationRepair, finalizeCuration } from './curation-runtime.mjs';
 import { deliverCurationEdition } from './curation-store.mjs';
 import { turnSearchCoverage, preserveSearchCoverageWarning } from './turn-search-coverage.mjs';
-import { emailSource } from './email-evidence.mjs';
+import { createRoutineEmailSearch } from './email-search-routine.mjs';
+const routineEmailSearch = createRoutineEmailSearch({ pool });
 import { runGoogleReadAccounts, googleReconnectError } from './google-read-scope.mjs';
 import { EMAIL_COVERAGE_RULE } from './email-search-coverage.mjs';
 import { SEARCH_PAGINATION_RULE } from './search-pagination.mjs';
@@ -3743,7 +3744,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     parameters: {
       type: 'object',
       properties: {
-        tipo: {type:'string',enum:['geral','curadoria','busca_email'],description:'Classify the request: curadoria for news/articles curation, busca_email (follow/triage emails by term, sender or period) or geral (another task).'},
+        tipo: {type:'string',enum:['geral','curadoria','busca_email'],description:'Classify the request: curadoria for news/articles curation, busca_email (follow/triage emails by term, sender or period, or list what still waits for the owner\'s reply) or geral (another task).'},
         curadoria: curationToolSchema,
         busca_email: emailSearchToolSchema,
         titulo: { type: 'string', description: 'Short name of the routine, e.g.: "Lembretes de reunião" or "Resumo da agenda".' },
@@ -6144,26 +6145,10 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   // "busca_email" routine: the PLATFORM runs the saved query (paginating to the
   // end) BEFORE the model, and delivers the ready-made list in the frame. The model only summarizes;
   // the mailbox-search tools are removed from this dispatch (pruneEmailSearchTools).
-  // Success marks routineCheck.completed (there's no tool call to mark it); an
-  // API failure marks failed + partial coverage, and the model warns instead of pretending.
-  let emailSearchBlock = '';
-  if (kind === 'routine' && opts.emailSearch) {
-    const es = opts.emailSearch;
-    try {
-      const r = await executeEmailSearch(es, { token: emailSearchToken(es) });
-      searchCoverage.observeEmail(r.items.map(m=>emailSource(r.provider,m,{account:es.account || (r.provider==='gmail' ? gEmail : ''),read:!!m.body})));
-      emailSearchBlock = emailSearchPromptBlock(es, r, { language: userLang });
-      routineCheck.completed = true;
-      platformChecks.add('busca_email');
-      if (r.partial) searchCoverage.observe(true);
-      console.log(`[rotina busca_email] rotina=${opts.routineId || '?'} provider=${r.provider} q=${JSON.stringify(r.query)} n=${r.total} paginas=${r.pages} truncado=${r.truncated} erros=${r.errors.length} ms=${r.ms}`);
-    } catch (e) {
-      emailSearchBlock = emailSearchFailureBlock(es, e);
-      routineCheck.failed = true;
-      searchCoverage.observe(true);
-      console.warn(`[rotina busca_email] rotina=${opts.routineId || '?'} FAILED: ${String(e?.message || e).slice(0, 300)}`);
-    }
-  }
+  // The run, its marks on this turn and the memory between runs: email-search-routine.mjs.
+  const emailSearchBlock = kind === 'routine' && opts.emailSearch
+    ? await routineEmailSearch.run(opts.emailSearch, { userId, routineId: opts.routineId, report: opts.emailReport, scheduled: routineScheduled, tz: opts.routineTz || userTz, language: userLang, token: emailSearchToken(opts.emailSearch), account: gEmail || '', searchCoverage, routineCheck, platformChecks })
+    : '';
   const routineOwnControl = curationHistory !== null || !!opts.emailSearch || !!opts.flightMonitor;
   const routineFrame = routineExecutionFrame({ kind, title: routineTitle, channel: routineChannel })
     + (curationHistory !== null ? '\n\n' + curationPrompt(opts.curationConfig,curationHistory) : '')
@@ -6862,12 +6847,15 @@ async function runRoutine(r, { agendada = false } = {}) {
   const thread = await getOrCreateThreadByTitle({
     agentId: agent.id, userId: r.user_id, title: `⏰ ${r.title}`,
   });
+  const emailReport = {}; // what the awaiting-reply search listed in this run
   const result = await runConversationInThread(agent, thread, r.user_id, r.prompt, {
     kind:'routine',routineChannel:r.channel,routineTitle:r.title,routineScheduled:agendada,routineConfig:r.config,routineTz:r.tz,
     ...(hasMonitor ? {flightMonitor:monitor,routineId:r.id,routineTimezone:r.tz} : {}),
     ...(hasCuration ? {curationConfig,routineId:r.id,search:curationConfig.source!=='gmail'} : {}),
-    ...(hasEmailSearch ? {emailSearch,routineId:r.id,search:false} : {}),
+    ...(hasEmailSearch ? {emailSearch,emailReport,routineId:r.id,search:false} : {}),
   });
+  // It becomes "the last report" only when the run ended with a whole text.
+  if (hasEmailSearch && result.text && (!result.termination || result.termination === 'completed')) await routineEmailSearch.commit(emailReport);
   if (hasCuration && result.curation) return {
     type:'curation-v1',userId:r.user_id,routineId:r.id,editionId:randomUUID(),channel:r.channel||'none',appThreadId:thread.id,configSnapshot:r.config,
     text:result.text,urls:result.curation.urls,audit:result.curation.audit,

@@ -248,6 +248,8 @@ export async function mountRoutines(root, deps) {
                     parts.push(t('email_search.unread_only'));
                 if (es.withAttachment)
                     parts.push(t('email_search.with_attachment'));
+                if (es.awaitingReply)
+                    parts.push(t('email_search.awaiting_reply'));
                 details.append(el('p', `${label}: ${parts.join(' · ')}`, 'routine-prompt'));
             }
             const actions = el('div', undefined, 'routine-actions');

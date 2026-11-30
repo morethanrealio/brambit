@@ -25,10 +25,11 @@ export const emailSearchToolSchema = {
     days: { type: 'integer', minimum: 1, maximum: EMAIL_SEARCH_MAX_DAYS, description: `Window in days counting from now (1-${EMAIL_SEARCH_MAX_DAYS}). Default ${EMAIL_SEARCH_DEFAULT_DAYS}. Daily routine = 1 or 2.` },
     unreadOnly: { type: 'boolean', description: 'Unread only.' },
     withAttachment: { type: 'boolean', description: 'With attachment only.' },
+    awaitingReply: { type: 'boolean', description: 'Only conversations still waiting for the owner\'s reply: the platform opens each conversation found and keeps it only when the last message is not the owner\'s, read or unread. Use for "what have I not answered yet" / pending replies / inbox triage of what needs an answer; the routine then reports pending conversations, not new mail. It is about what the OWNER owes: emails the owner sent that nobody answered are not covered. Leave terms and senders empty to cover the whole mailbox and set days to how far back a pending conversation still matters (e.g. 7 or 14).' },
   },
 };
 
-export const emailSearchToolHelp = 'A request to follow/search/triage EMAILS (Gmail/Outlook) by subject, sender or period = tipo "busca_email" + busca_email (terms/senders/days). The platform runs the exact query and paginates to the end; the assistant summarizes those emails and keeps its other tools (spreadsheet, files, calendar) for anything else the routine asks. Do not use tipo "geral" for this.';
+export const emailSearchToolHelp = 'A request to follow/search/triage EMAILS (Gmail/Outlook) by subject, sender or period = tipo "busca_email" + busca_email (terms/senders/days). The platform runs the exact query and paginates to the end; the assistant summarizes those emails and keeps its other tools (spreadsheet, files, calendar) for anything else the routine asks. Do not use tipo "geral" for this. When the request is about what still WAITS FOR THE OWNER\'S REPLY (pending or unanswered emails, "o que ainda não respondi"), also set busca_email.awaitingReply=true: the platform itself opens each conversation and drops the ones the owner already answered.';
 
 const clean = (s) => String(s ?? '').replace(/[\u0000-\u001f"()]/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -54,7 +55,7 @@ const EMAIL_RE = /^[\w.+'-]+@[\w-]+(?:\.[\w-]+)+$/i;
 // Everything that comes out of here is safe to become a query (no loose quotes/parens).
 export function normalizeEmailSearchConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('busca_email deve ser um objeto.');
-  const known = new Set(['version', 'provider', 'account', 'terms', 'senders', 'days', 'unreadOnly', 'withAttachment']);
+  const known = new Set(['version', 'provider', 'account', 'terms', 'senders', 'days', 'unreadOnly', 'withAttachment', 'awaitingReply']);
   for (const k of Object.keys(raw)) if (!known.has(k)) throw new Error(`busca_email: campo desconhecido "${k}".`);
   if (raw.version !== undefined && raw.version !== EMAIL_SEARCH_VERSION) throw new Error('busca_email: versão não suportada.');
   const provider = raw.provider === undefined || raw.provider === null || raw.provider === '' ? 'gmail' : String(raw.provider).toLowerCase();
@@ -72,6 +73,7 @@ export function normalizeEmailSearchConfig(raw) {
   return {
     version: EMAIL_SEARCH_VERSION, provider, account, terms, senders, days,
     unreadOnly: flag(raw.unreadOnly, 'unreadOnly'), withAttachment: flag(raw.withAttachment, 'withAttachment'),
+    awaitingReply: flag(raw.awaitingReply, 'awaitingReply'),
   };
 }
 
@@ -83,8 +85,10 @@ export function looksLikeEmailSearch(prompt) {
   if (!p) return false;
   const mail = /\b(gmail|outlook|hotmail|e-?mails?|caixa de entrada|inbox|mensagens? d[eo] e-?mail)\b/.test(p);
   const act = /\b(busc|busq|procur|verific|consult|chec|cheq|le[ir]|varr|monitor|acompanh|triag|resum|filtr)/.test(p);
+  // What still waits for a reply is a search too (awaitingReply), whatever the verb.
+  const pending = /\b(pend[eê]n|n[ãa]o respond|sem resposta|aguarda(m|ndo) (a )?(minha |sua )?resposta|unanswered|pending|awaiting (my |a )?reply)/.test(p);
   const mixed = /\b(agenda|calend[aá]rio|drive|planilha|reuni[õo]es)\b/.test(p);
-  return mail && act && !mixed;
+  return mail && (act || pending) && !mixed;
 }
 
 // Same as prepareCurationChange: returns the new config (the routine's entire
@@ -122,7 +126,9 @@ export function describeEmailSearch(c) {
   crit.push(`últimos ${c.days} dia${c.days === 1 ? '' : 's'}`);
   if (c.unreadOnly) crit.push('só não lidos');
   if (c.withAttachment) crit.push('só com anexo');
-  return `${parts[0]}: ${crit.join('; ')}. A plataforma roda essa consulta exata e pagina até o fim a cada execução; o assistente só resume o que voltou.`;
+  if (c.awaitingReply) crit.push('só conversas ainda sem resposta sua');
+  const pending = c.awaitingReply ? ' Em cada conversa encontrada ela confere de quem é a última mensagem: se for sua, a conversa fica de fora; lida ou não lida, sem resposta sua ela continua na lista.' : '';
+  return `${parts[0]}: ${crit.join('; ')}. A plataforma roda essa consulta exata e pagina até o fim a cada execução; o assistente só resume o que voltou.${pending}`;
 }
 
 // Only what the assistant can edit (no version).
