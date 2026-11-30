@@ -1,7 +1,7 @@
 // The panel's WhatsApp item (extensions/public-support/wa-panel.mjs), drawn inside
 // /public-support as a panel template: message templates for the installation's number,
 // the lists of who a campaign goes to, the campaigns and the extra numbers the assistant
-// answers, one tab each.
+// answers, one tab each, and the automations where a plugin offers a trigger for them.
 // The page loads this script and calls mount(box, ctx); ctx.api({query, body}) talks to
 // the server side. Texts come from the page's wa_campaigns area (data-i18n-texts), all
 // keys starting with wa_. Everything is put on the page as text, never as HTML.
@@ -22,6 +22,11 @@
   var KINDS = ['first_name', 'text'];
   var CAMPAIGN_POLL_MS = 5000, campaignsTimer = null;
   var NUMBER_ERRORS = ['label_invalid', 'phone_id_invalid', 'account_invalid', 'token_invalid', 'own_number', 'too_many', 'number_taken', 'label_taken'];
+  // An automation shares these with a campaign: the texts are the campaign's.
+  var SHARED_ERRORS = ['template_invalid', 'variables_invalid', 'template_not_approved', 'number_invalid', 'number_account'];
+  var AUTOMATION_ERRORS = ['trigger_invalid', 'hour_invalid', 'trigger_taken', 'trigger_failed', 'automation_state'];
+  var SHARED_PAUSES = ['manual', 'refused', 'failures', 'uncertain'], AUTOMATION_PAUSES = ['delivery_failures', 'number_gone', 'too_many'];
+  var HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -694,22 +699,223 @@
     load().catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
   }
 
+  // What an assistant sends by itself (wa-automations.mjs): one approved template to each
+  // person a plugin's trigger says is due. Drawn again each time its tab opens: the
+  // templates and numbers it offers may have changed.
+  function mountAutomations(box, ctx) {
+    var t = window.pageText, lang = document.documentElement.lang || undefined;
+    var when = function (iso) { return new Date(iso).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); };
+    var count = function (n) { return Number(n || 0).toLocaleString(lang); };
+    var hourText = function (h) { return new Date(2000, 0, 1, h).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' }); };
+    var errorText = function (e) {
+      if (e && SHARED_ERRORS.indexOf(e.code) >= 0) return t('wa_campaign_error_' + e.code);
+      return e && AUTOMATION_ERRORS.indexOf(e.code) >= 0 ? t('wa_automation_error_' + e.code) : t('wa_error_generic');
+    };
+    var pauseText = function (a) {
+      var p = { detail: a.pauseDetail || '' };
+      if (SHARED_PAUSES.indexOf(a.pauseReason) >= 0) return t('wa_campaign_paused_' + a.pauseReason, p).trim();
+      return AUTOMATION_PAUSES.indexOf(a.pauseReason) >= 0 ? t('wa_automation_paused_' + a.pauseReason, p).trim() : '';
+    };
+    var state = { automations: [], triggers: [], live: false, templates: [], numbers: [] }, open = {};
+
+    box.textContent = '';
+    box.appendChild(el('h2', null, t('wa_automations_title')));
+    box.appendChild(el('p', 'nota', t('wa_automations_lead')));
+    var mode = el('div'), notice = el('div'), list = el('div'), formBox = el('div');
+    box.appendChild(mode); box.appendChild(notice); box.appendChild(list); box.appendChild(formBox);
+
+    function drawDetail(cell, a) {
+      cell.textContent = '';
+      var paused = a.status === 'paused' ? pauseText(a) : '';
+      if (paused) cell.appendChild(el('div', 'msg err', paused));
+      if (a.lastError) cell.appendChild(el('div', 'msg err', t('wa_automation_last_error', { detail: a.lastError })));
+      cell.appendChild(el('p', 'nota', a.lastRunAt && a.lastFound != null ? t('wa_automation_last_run', { when: when(a.lastRunAt), found: count(a.lastFound) }) : t('wa_automation_never_ran')));
+      if (a.numberLabel) cell.appendChild(el('p', 'nota', t('wa_report_number', { number: a.numberLabel })));
+      cell.appendChild(el('p', 'nota', t('wa_automation_report')));
+      var table = el('table', 'mtable'), body = el('tbody');
+      REPORT.forEach(function (k) {
+        if ((k === 'simulated' || k === 'unknown') && !a.report[k]) return;
+        var tr = el('tr');
+        tr.appendChild(el('td', null, t('wa_report_' + k)));
+        tr.appendChild(el('td', null, count(a.report[k])));
+        body.appendChild(tr);
+      });
+      table.appendChild(body); cell.appendChild(table);
+      cell.appendChild(el('p', 'nota', t('wa_report_message')));
+      var conv = el('div', 'conversa');
+      conv.appendChild(el('div', 'bolha assistant', render(a.body, a.variables.map(function (v) { return v.kind === 'first_name' ? '[' + v.value + ']' : v.value; }))));
+      cell.appendChild(conv);
+    }
+
+    function act(op, a) {
+      return function () {
+        if (op === 'delete' && !window.confirm(t('wa_automation_delete_confirm', { name: a.triggerLabel }))) return;
+        ctx.api({ query: { op: 'automation-' + op }, body: JSON.stringify({ id: a.id }) }).catch(function (e) { window.alert(errorText(e)); }).then(load).catch(function () {});
+      };
+    }
+
+    function drawList() {
+      list.textContent = '';
+      if (!state.automations.length) { list.appendChild(el('p', 'vazio', t('wa_automations_none'))); return; }
+      var table = el('table', 'mtable'), head = el('tr'), body = el('tbody');
+      [t('wa_col_trigger'), t('wa_col_template'), t('wa_col_hour'), t('wa_col_status'), t('wa_col_sent'), t('wa_col_created'), ''].forEach(function (h) { head.appendChild(el('th', null, h)); });
+      state.automations.forEach(function (a) {
+        var tr = el('tr'), detail = el('tr', open[a.id] ? null : 'off'), cell = el('td'), tpl = el('td', null, a.templateName);
+        tpl.setAttribute('translate', 'no');
+        tr.appendChild(el('td', null, a.triggerLabel));
+        tr.appendChild(tpl);
+        tr.appendChild(el('td', null, hourText(a.hour)));
+        var st = el('td');
+        st.appendChild(el('span', 'tag' + (a.status === 'paused' ? ' blq' : ' held'), t(a.status === 'paused' ? 'wa_campaign_status_paused' : 'wa_automation_status_active')));
+        if (!a.live) { st.appendChild(document.createTextNode(' ')); st.appendChild(el('span', 'tag held', t('wa_campaign_test_tag'))); }
+        tr.appendChild(st);
+        tr.appendChild(el('td', null, count(a.report.sent)));
+        tr.appendChild(el('td', null, when(a.createdAt) + (a.createdBy ? ' · ' + a.createdBy : '')));
+        var acts = el('td');
+        acts.appendChild(button('btn ghost', t('wa_template_view'), function () {
+          open[a.id] = !open[a.id];
+          detail.classList.toggle('off', !open[a.id]);
+          if (open[a.id]) drawDetail(cell, a);
+        }));
+        if (ctx.canEdit) {
+          acts.appendChild(document.createTextNode(' '));
+          acts.appendChild(a.status === 'active' ? button('btn ghost', t('wa_campaign_pause'), act('pause', a)) : button('btn primary', t('wa_campaign_resume'), act('resume', a)));
+          acts.appendChild(document.createTextNode(' '));
+          acts.appendChild(button('btn danger', t('wa_template_delete'), act('delete', a)));
+        }
+        tr.appendChild(acts);
+        cell.colSpan = 7;
+        if (open[a.id]) drawDetail(cell, a);
+        detail.appendChild(cell);
+        body.appendChild(tr); body.appendChild(detail);
+      });
+      var thead = el('thead'); thead.appendChild(head);
+      table.appendChild(thead); table.appendChild(body);
+      list.appendChild(table);
+    }
+
+    function drawForm() {
+      formBox.textContent = '';
+      if (!ctx.canEdit) return;
+      // One automation per trigger: the ones that have theirs are not offered again.
+      var free = state.triggers.filter(function (x) { return !state.automations.some(function (a) { return a.trigger === x.id; }); });
+      if (!state.triggers.length) return;
+      formBox.appendChild(el('h3', null, t('wa_automation_new')));
+      if (!free.length) { formBox.appendChild(el('p', 'vazio', t('wa_automation_all_taken'))); return; }
+      var approved = state.templates.filter(function (x) { return x.status === 'APPROVED'; });
+      if (!approved.length) { formBox.appendChild(el('p', 'vazio', t('wa_automation_needs'))); return; }
+      var row = el('div', 'row'), a = el('div'), b = el('div'), c = el('div');
+      row.appendChild(a); row.appendChild(b); row.appendChild(c);
+      var trigger = field(a, t('wa_automation_field_trigger'), select(free.map(function (x) { return x.id; }), function (id) {
+        return free.filter(function (y) { return y.id === id; })[0].label;
+      }));
+      var template = field(b, t('wa_campaign_field_template'), select(approved.map(function (x) { return x.id; }), function (id) {
+        var x = approved.filter(function (y) { return y.id === id; })[0];
+        return x.name + ' · ' + x.language;
+      }));
+      template.setAttribute('translate', 'no');
+      var hour = field(c, t('wa_automation_field_hour'), select(HOURS.map(String), function (h) { return hourText(Number(h)); }));
+      hour.value = '10';
+      var extras = state.numbers, number = null;
+      if (extras.length) {
+        var d = el('div');
+        row.appendChild(d);
+        number = field(d, t('wa_campaign_field_number'), select([''].concat(extras.map(function (n) { return n.id; })), function (id) {
+          return id ? extras.filter(function (n) { return n.id === id; })[0].label : t('wa_number_main');
+        }));
+      }
+      formBox.appendChild(row);
+      var vars = el('div'), due = el('p', 'nota'), acts = el('div', 'acoes'), msg = el('div', 'msg'), pairs = [], found = null;
+      formBox.appendChild(vars); formBox.appendChild(due);
+      var clear = function () { msg.className = 'msg'; msg.textContent = ''; };
+      var chosen = function () { return approved.filter(function (x) { return x.id === template.value; })[0]; };
+      var labelOf = function () { return free.filter(function (y) { return y.id === trigger.value; })[0].label; };
+      var drawVariables = function () {
+        vars.textContent = ''; pairs = [];
+        variablesOf(chosen().body).sort(function (x, y) { return x - y; }).forEach(function (n) {
+          var r = el('div', 'row'), k = el('div'), v = el('div');
+          r.appendChild(k); r.appendChild(v);
+          var kind = field(k, t('wa_campaign_variable', { n: n }), select(KINDS, function (x) { return t('wa_campaign_kind_' + x); }));
+          var label = el('label'), value = input(200);
+          var relabel = function () { label.textContent = t(kind.value === 'first_name' ? 'wa_automation_value_first_name' : 'wa_campaign_value_text'); label.appendChild(value); };
+          kind.value = n === 1 ? 'first_name' : 'text';
+          relabel(); v.appendChild(label);
+          kind.addEventListener('change', function () { relabel(); clear(); });
+          value.addEventListener('input', clear);
+          vars.appendChild(r);
+          pairs.push({ kind: kind, value: value });
+        });
+        clear();
+      };
+      // How many people the trigger says are due now, asked again when the trigger changes.
+      var drawDue = function () {
+        var asked = trigger.value;
+        found = null; due.className = 'nota'; due.textContent = t('wa_loading');
+        ctx.api({ query: { op: 'automation-due', trigger: asked } }).then(function (j) {
+          if (asked !== trigger.value) return;
+          found = j;
+          due.textContent = state.live ? t('wa_automation_due', { due: count(j.due) }) : t('wa_automation_due_test', { due: count(j.due), test: count(j.test) });
+        }).catch(function (e) { if (asked === trigger.value) { due.className = 'msg err'; due.textContent = errorText(e); } });
+      };
+      trigger.addEventListener('change', function () { clear(); drawDue(); });
+      template.addEventListener('change', drawVariables);
+      [hour].concat(number ? [number] : []).forEach(function (i) { i.addEventListener('input', clear); });
+      var fail = function (text) { msg.className = 'msg err'; msg.textContent = text; };
+      if (state.live) formBox.appendChild(el('div', 'warn', t('wa_automation_live')));
+      var start = button('btn primary', t('wa_automation_create'), function () {
+        var f = { trigger: trigger.value, templateId: template.value, numberId: (number && number.value) || null, hour: Number(hour.value),
+          variables: pairs.map(function (p) { return { kind: p.kind.value, value: p.value.value.trim() }; }) };
+        clear();
+        if (f.variables.some(function (v) { return !v.value; })) return fail(t('wa_campaign_error_variables_invalid'));
+        if (!found) return fail(t('wa_automation_error_trigger_failed'));
+        if (!window.confirm(t('wa_automation_create_confirm', { name: labelOf(), due: count(found.due) }))) return;
+        start.disabled = true; msg.className = 'msg'; msg.textContent = t('wa_campaign_starting');
+        ctx.api({ query: { op: 'automation-create' }, body: JSON.stringify(f) }).then(function (j) {
+          open[j.automation.id] = true;
+          return load().then(function () { notice.appendChild(el('div', 'msg ok', t('wa_automation_created'))); });
+        }).catch(function (e) { start.disabled = false; fail(errorText(e)); });
+      });
+      acts.appendChild(start);
+      formBox.appendChild(acts); formBox.appendChild(msg);
+      drawVariables(); drawDue();
+    }
+
+    function load() {
+      return ctx.api({ query: { op: 'automations' } }).then(function (j) {
+        state.automations = j.automations || []; state.triggers = j.triggers || []; state.live = !!j.live;
+        notice.textContent = ''; mode.textContent = '';
+        if (!state.live) mode.appendChild(el('div', 'warn', t('wa_automations_test_mode')));
+        drawList(); drawForm();
+      });
+    }
+    list.appendChild(el('div', 'msg', t('wa_loading')));
+    Promise.all([ctx.api({ query: { op: 'templates' } }), ctx.api({ query: { op: 'campaign-senders' } }).catch(function () { return {}; })]).then(function (j) {
+      state.templates = j[0].templates || []; state.numbers = (j[1] && j[1].numbers) || [];
+      return load();
+    }).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
+  }
+
   // One tab per part; a part is drawn the first time its tab opens (again = each time).
+  // The automations' tab comes only where there is something to show in it: a trigger a
+  // plugin offers, or an automation left from when it did.
   function mount(box, ctx) {
     var t = window.pageText, tabs = el('div', 'acoes topo'), parts = [];
     box.textContent = '';
-    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists], ['wa_tab_campaigns', mountCampaigns, true], ['wa_tab_numbers', mountNumbers]].forEach(function (x) {
+    function add(x) {
       var me = { view: el('div', 'off'), drawn: false };
       me.open = function () {
         parts.forEach(function (p) { p.view.classList.toggle('off', p !== me); p.button.className = p === me ? 'btn primary' : 'btn ghost'; });
         if (!me.drawn || x[2]) { me.drawn = true; x[1](me.view, ctx); }
       };
       me.button = button('btn ghost', t(x[0]), me.open);
-      parts.push(me); tabs.appendChild(me.button);
-    });
+      parts.push(me); tabs.appendChild(me.button); box.appendChild(me.view);
+    }
     box.appendChild(tabs);
-    parts.forEach(function (p) { box.appendChild(p.view); });
+    [['wa_tab_templates', mountTemplates], ['wa_tab_lists', mountLists], ['wa_tab_campaigns', mountCampaigns, true], ['wa_tab_numbers', mountNumbers]].forEach(add);
     parts[0].open();
+    ctx.api({ query: { op: 'automations' } }).then(function (j) {
+      if (box.isConnected && ((j.triggers || []).length || (j.automations || []).length)) add(['wa_tab_automations', mountAutomations, true]);
+    }).catch(function () {});
   }
 
   window.publicSupportTemplates = window.publicSupportTemplates || {};
