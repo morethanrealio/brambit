@@ -152,6 +152,9 @@ await test('executeEmailSearch Gmail: paginates to the end, body only on the fir
   const full = r.items.find((m) => m.id === 'm1'); // idx 0 in listing order → body
   assert.equal(full.body, 'Corpo do e-mail 1'); assert.equal(full.link, 'https://mail.google.com/mail/#all/m1'); assert.deepEqual(full.attachments, ['contrato1.pdf']); assert.equal(full.unread, true); assert.equal(full.subject, 'Assunto 1');
   const meta = r.items.find((m) => m.id === 'm7'); assert.equal(meta.body, ''); assert.equal(meta.snippet, 'trecho 7');
+  // a body cut at the reading limit is flagged on the message and does not make the search partial
+  const cut = await executeEmailSearch(c, { fetchImpl, token: async () => 'TOK', page: 3, bodyLimit: 2, bodyChars: 5 });
+  assert.equal(cut.items.find((m) => m.id === 'm1').truncated, true); assert.equal(cut.partial, false);
 });
 await test('executeEmailSearch Gmail: cap cuts it off and marks truncated/partial', async () => {
   const { fetchImpl } = gmailFake({ total: 12 });
