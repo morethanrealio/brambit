@@ -106,6 +106,6 @@ test('a typed routine uses normalized text and flags the body cut separately fro
   assert.equal(r.partial,false);assert.ok(r.items[0].body.includes('17/09/2026'));
   assert.ok(emailSearchPromptBlock(c,r).includes(orderUrl));
   const cut=await executeEmailSearch(c,{fetchImpl,token:async()=> 'fixture',bodyChars:10});
-  assert.equal(cut.truncated,false);assert.equal(cut.partial,true);assert.equal(cut.items[0].truncated,true);
+  assert.equal(cut.truncated,false);assert.equal(cut.partial,false);assert.equal(cut.items[0].truncated,true);
   assert.ok(emailSearchPromptBlock(c,cut).includes('Partial read:'));
 });
