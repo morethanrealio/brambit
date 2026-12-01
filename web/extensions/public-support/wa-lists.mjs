@@ -7,8 +7,13 @@
 // masked numbers. Deleting a list deletes its numbers and keeps its row.
 //
 // The plugin's side, three hooks of the public support ones (public-support.mjs):
-//   waListSources({agentId, language}) → [{id, label, segments: [{id, label, count?}]}]
-//   waListRecipients({agentId, source, segments: [id]}) → [{phone, name?}]
+//   waListSources({agentId, language}) → [{id, label, segments: [{id, label, count?}], filters?}]
+//    filters narrow who the segments picked take; each one is optional on the form, and
+//    those filled in apply together:
+//      {id, label, kind: 'options', options: [{id, label, count?}]}  value: [option id], any of them
+//      {id, label, kind: 'number', min?, max?}                       value: a whole number
+//      {id, label, kind: 'dates'}                                    value: {from, to} (YYYY-MM-DD)
+//   waListRecipients({agentId, source, segments: [id], filters: {id: value}}) → [{phone, name?}]
 //   waListPhone({agentId, value}) → the number as international digits, or null when it
 //    is not one: how a number is written in the plugin's market (without the country
 //    code, say). Without it a number must come with the country code. It is called once
@@ -24,6 +29,9 @@ export const LIST_SAMPLE = 10;
 export const MEMBER_NAME_MAX = 80;
 export const LIST_SOURCES_MAX = 10;
 export const LIST_SEGMENTS_MAX = 50;
+export const LIST_FILTERS_MAX = 8;
+export const LIST_FILTER_OPTIONS_MAX = 200;
+export const LIST_FILTER_NUMBER_MAX = 100000;
 export const UPLOAD = 'upload';
 const SOURCE_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const PHONE = /^\+?[\d\s().-]+$/;
@@ -132,14 +140,44 @@ export function readRows(rows, phoneOf = normalizePhone) {
   return gather(data.map((r) => [phoneOf(r[phoneAt] ?? ''), nameAt >= 0 ? r[nameAt] : null]));
 }
 
-// What the form sent → {list: {name, source, text} or {name, source, segments}} or {error}.
+// The plugin's groups as the form shows them (a source's segments, a filter's options):
+// only the well-formed ones.
+const groups = (list, max, labelMax = 60) => (Array.isArray(list) ? list : []).map((g) => ({ id: typeof g?.id === 'string' ? g.id.slice(0, 80) : '', label: text(g?.label, labelMax),
+  count: Number.isInteger(g?.count) && g.count >= 0 ? g.count : null })).filter((g) => g.id && g.label).slice(0, max);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isDay = (v) => typeof v === 'string' && DAY.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().startsWith(v);
+// A source's filter as the form shows it, or null when the plugin's is malformed.
+function readFilter(f) {
+  const id = SOURCE_ID.test(String(f?.id ?? '')) ? f.id : '', label = text(f?.label, 80);
+  if (!id || !label) return null;
+  if (f.kind === 'options') { const options = groups(f.options, LIST_FILTER_OPTIONS_MAX, 120); return options.length ? { id, label, kind: f.kind, options } : null; }
+  if (f.kind === 'number') {
+    const min = Number.isInteger(f.min) ? f.min : 0, max = Number.isInteger(f.max) ? f.max : LIST_FILTER_NUMBER_MAX;
+    return min <= max ? { id, label, kind: f.kind, min, max } : null;
+  }
+  return f.kind === 'dates' ? { id, label, kind: f.kind } : null;
+}
+// What the form sent for one filter → the value the plugin gets and how the list's label
+// says it, or null when the filter does not take it.
+function filterValue(filter, v) {
+  if (filter.kind === 'options') {
+    const chosen = Array.isArray(v) ? [...new Set(v)].map((id) => filter.options.find((o) => o.id === id)) : [];
+    return chosen.length && chosen.every(Boolean) ? { value: chosen.map((o) => o.id), said: chosen.map((o) => o.label).join(', ') } : null;
+  }
+  if (filter.kind === 'number') return Number.isInteger(v) && v >= filter.min && v <= filter.max ? { value: v, said: String(v) } : null;
+  return isDay(v?.from) && isDay(v?.to) && v.from <= v.to ? { value: { from: v.from, to: v.to }, said: `${v.from}..${v.to}` } : null;
+}
+
+// What the form sent → {list: {name, source, text} or {name, source, segments, filters?}} or {error}.
 export function readList(b = {}) {
   const name = text(b.name, LIST_NAME_MAX + 1);
   if (!name || name.length > LIST_NAME_MAX) return { error: 'name_invalid' };
   if (b.source === UPLOAD) return typeof b.text === 'string' && b.text.trim() ? { list: { name, source: UPLOAD, text: b.text } } : { error: 'file_invalid' };
   if (!SOURCE_ID.test(String(b.source ?? '')) || !Array.isArray(b.segments) || !b.segments.length || b.segments.length > LIST_SEGMENTS_MAX
     || !b.segments.every((s) => typeof s === 'string' && s.length <= 80)) return { error: 'source_invalid' };
-  return { list: { name, source: b.source, segments: [...new Set(b.segments)] } };
+  const filters = b.filters ?? {};
+  if (typeof filters !== 'object' || Array.isArray(filters) || Object.keys(filters).length > LIST_FILTERS_MAX) return { error: 'filter_invalid' };
+  return { list: { name, source: b.source, segments: [...new Set(b.segments)], ...(Object.keys(filters).length ? { filters } : {}) } };
 }
 
 const COLUMNS = 'id, name, source, source_label, total, invalid, repeated, created_by_name, created_at';
@@ -148,7 +186,8 @@ const view = (r) => ({ id: r.id, name: r.name, source: r.source, sourceLabel: r.
 
 // hooks = {sources, recipients, phone}: the plugin's three hooks above, each optional.
 export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = console } = {}) {
-  // The plugin's sources as the form shows them: only the well-formed ones, each with a segment.
+  // The plugin's sources as the form shows them: only the well-formed ones, each with a
+  // segment, and with its filters when it has any.
   async function sources(agentId, language) {
     if (typeof hooks.sources !== 'function' || typeof hooks.recipients !== 'function') return [];
     let raw;
@@ -156,14 +195,15 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
     catch (e) { log.error?.('[wa-lists] sources:', e?.message ?? e); return []; }
     const out = [];
     for (const s of Array.isArray(raw) ? raw : []) {
-      const segments = (Array.isArray(s?.segments) ? s.segments : []).map((g) => ({ id: typeof g?.id === 'string' ? g.id.slice(0, 80) : '', label: text(g?.label, 60),
-        count: Number.isInteger(g?.count) && g.count >= 0 ? g.count : null })).filter((g) => g.id && g.label).slice(0, LIST_SEGMENTS_MAX);
-      if (SOURCE_ID.test(String(s?.id ?? '')) && s.id !== UPLOAD && text(s.label, 60) && segments.length) out.push({ id: s.id, label: text(s.label, 60), segments });
+      const segments = groups(s?.segments, LIST_SEGMENTS_MAX);
+      const filters = (Array.isArray(s?.filters) ? s.filters : []).map(readFilter).filter((f, i, all) => f && all.findIndex((x) => x?.id === f.id) === i).slice(0, LIST_FILTERS_MAX);
+      if (SOURCE_ID.test(String(s?.id ?? '')) && s.id !== UPLOAD && text(s.label, 60) && segments.length) out.push({ id: s.id, label: text(s.label, 60), segments, ...(filters.length ? { filters } : {}) });
     }
     return out.slice(0, LIST_SOURCES_MAX);
   }
 
-  // Who the list takes → {entries, invalid, repeated, label} or {error}.
+  // Who the list takes → {entries, invalid, repeated, label} or {error}. The label says the
+  // segments and the filters it was made with.
   async function recipients(agentId, f, language) {
     if (f.source === UPLOAD) {
       const phoneOf = typeof hooks.phone === 'function' ? (value) => normalizePhone(hooks.phone({ agentId, value })) : normalizePhone;
@@ -172,9 +212,17 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
     const source = (await sources(agentId, language)).find((s) => s.id === f.source);
     const chosen = source ? f.segments.map((id) => source.segments.find((g) => g.id === id)) : [];
     if (!source || chosen.some((g) => !g)) return { error: 'source_invalid' };
-    const people = await hooks.recipients({ agentId, source: source.id, segments: chosen.map((g) => g.id) });
+    const asked = f.filters ?? {}, declared = source.filters ?? [], filters = {}, said = [];
+    if (Object.keys(asked).some((id) => !declared.some((x) => x.id === id))) return { error: 'filter_invalid' };
+    for (const filter of declared.filter((x) => Object.hasOwn(asked, x.id))) {
+      const read = filterValue(filter, asked[filter.id]);
+      if (!read) return { error: 'filter_invalid' };
+      filters[filter.id] = read.value; said.push(`${filter.label}: ${read.said}`);
+    }
+    const people = await hooks.recipients({ agentId, source: source.id, segments: chosen.map((g) => g.id), filters });
     if (!Array.isArray(people)) throw new Error('recipients: not a list');
-    return { ...gather(people.map((p) => [normalizePhone(p?.phone), p?.name])), label: `${source.label}: ${chosen.map((g) => g.label).join(', ')}`.slice(0, 300) };
+    return { ...gather(people.map((p) => [normalizePhone(p?.phone), p?.name])),
+      label: [`${source.label}: ${chosen.map((g) => g.label).join(', ')}`, ...said].join('; ').slice(0, 300) };
   }
 
   const sample = async (listId) => {

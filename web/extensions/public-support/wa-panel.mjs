@@ -55,7 +55,7 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       const { list, error } = readList(b);
       if (error) return bad(error);
       const r = await lists.create(agentId, list, who(user), language);
-      if (r.error) return { status: r.error === 'name_taken' || r.error === 'too_many' ? 409 : r.error === 'source_invalid' ? 400 : 422, body: r };
+      if (r.error) return { status: r.error === 'name_taken' || r.error === 'too_many' ? 409 : r.error === 'source_invalid' || r.error === 'filter_invalid' ? 400 : 422, body: r };
       return { body: { ok: true, ...r } };
     };
     post['list-delete'] = async ({ agentId }, b) => {

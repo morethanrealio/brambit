@@ -66,6 +66,8 @@ test('wa lists: a spreadsheet is read by its header, with what is not a number o
   assert.equal(readList({ name: 'May', source: 'crm', segments: [] }).error, 'source_invalid');
   assert.equal(readList({ name: 'May', source: 'Not An Id', segments: ['a'] }).error, 'source_invalid');
   assert.deepEqual(readList({ name: ' May  offer ', source: 'crm', segments: ['a', 'a', 'b'] }).list, { name: 'May offer', source: 'crm', segments: ['a', 'b'] });
+  assert.deepEqual(readList({ name: 'May', source: 'crm', segments: ['a'], filters: { days: 30 } }).list.filters, { days: 30 });
+  for (const filters of [[], 'x', Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['f' + i, 1]))]) assert.equal(readList({ name: 'May', source: 'crm', segments: ['a'], filters }).error, 'filter_invalid');
 });
 
 test('wa lists: an uploaded list is stored encrypted, shown as counts and masked numbers, and only for its assistant', async (t) => {
@@ -137,7 +139,7 @@ test('wa lists: a list from the plugin takes the segments chosen, and its market
     sources: [{ id: 'crm', label: 'Customers (en)', segments: [{ id: 'pro', label: 'Professionals', count: 2 }, { id: 'home', label: 'Home use', count: null }] }] });
 
   const made = await ask('POST', 'list-create', { name: 'Pros', source: 'crm', segments: ['pro', 'home'] });
-  assert.deepEqual(asked, [{ agentId: agent, source: 'crm', segments: ['pro', 'home'] }]);
+  assert.deepEqual(asked, [{ agentId: agent, source: 'crm', segments: ['pro', 'home'], filters: {} }]);
   assert.deepEqual([made.body.list.sourceLabel, made.body.list.total, made.body.list.invalid, made.body.list.repeated], ['Customers (en): Professionals, Home use', 2, 1, 1]);
 
   // A segment the source does not have is refused before the plugin is asked; a source that fails leaves no list.
@@ -149,4 +151,39 @@ test('wa lists: a list from the plugin takes the segments chosen, and its market
   // An uploaded number is read the plugin's way: here, without the country code.
   const local = await ask('POST', 'list-create', { name: 'Local', source: 'upload', text: '(11) 98765-4321\n5511987654321\n' });
   assert.deepEqual([local.body.list.total, local.body.list.invalid, local.body.sample], [1, 1, ['5511•••••••21']]);
+});
+
+test('wa lists: a source\'s filters reach the plugin only as it declared them, and the list says what it was made with', async (t) => {
+  const asked = [];
+  const hooks = {
+    sources: async () => [{ id: 'crm', label: 'Customers', segments: [{ id: 'pro', label: 'Professionals' }], filters: [
+      { id: 'product', label: 'Last product', kind: 'options', options: [{ id: 'gel', label: 'Gel', count: 3 }, { id: 'toner', label: 'Toner' }, { id: '', label: 'No id' }] },
+      { id: 'idle', label: 'Days without buying', kind: 'number', min: 1, max: 730 }, { id: 'bought', label: 'Bought between', kind: 'dates' },
+      { id: 'idle', label: 'The same id again', kind: 'number' }, { id: 'empty', label: 'No options', kind: 'options', options: [] },
+      { id: 'odd', label: 'Unknown kind', kind: 'text' }, { id: 'Bad Id', label: 'x', kind: 'dates' }, { id: 'back', label: 'Limits the wrong way', kind: 'number', min: 5, max: 1 }, null] },
+    { id: 'plain', label: 'No filters', segments: [{ id: 'all', label: 'Everyone' }] }],
+    recipients: async (q) => { asked.push(q); return [{ phone: '5511987654321' }]; },
+  };
+  const { ask } = await setup(t, { hooks });
+  const [crm, plain] = (await ask('GET', 'list-sources')).body.sources;
+  assert.deepEqual(crm.filters, [
+    { id: 'product', label: 'Last product', kind: 'options', options: [{ id: 'gel', label: 'Gel', count: 3 }, { id: 'toner', label: 'Toner', count: null }] },
+    { id: 'idle', label: 'Days without buying', kind: 'number', min: 1, max: 730 }, { id: 'bought', label: 'Bought between', kind: 'dates' }]);
+  assert.equal(plain.filters, undefined);
+
+  const create = (name, filters, source = 'crm') => ask('POST', 'list-create', { name, source, segments: [source === 'crm' ? 'pro' : 'all'], ...(filters ? { filters } : {}) });
+  const made = await create('Idle gel', { bought: { from: '2026-01-01', to: '2026-01-31' }, idle: 90, product: ['toner', 'gel', 'gel'] });
+  assert.deepEqual(asked, [{ agentId: asked[0].agentId, source: 'crm', segments: ['pro'], filters: { product: ['toner', 'gel'], idle: 90, bought: { from: '2026-01-01', to: '2026-01-31' } } }]);
+  assert.equal(made.body.list.sourceLabel, 'Customers: Professionals; Last product: Toner, Gel; Days without buying: 90; Bought between: 2026-01-01..2026-01-31');
+  // A filter left empty is not sent: the plugin gets none.
+  assert.equal((await create('Everyone')).body.list.sourceLabel, 'Customers: Professionals');
+  assert.deepEqual(asked.at(-1).filters, {});
+
+  // What a filter does not take is refused before the plugin is asked.
+  for (const filters of [{ product: ['vip'] }, { product: [] }, { product: 'gel' }, { idle: 0 }, { idle: 731 }, { idle: 1.5 }, { idle: '90' },
+    { bought: { from: '2026-01-31', to: '2026-01-01' } }, { bought: { from: '2026-02-30', to: '2026-03-01' } }, { bought: { from: '2026-01-01' } }, { odd: 'x' }, { other: 1 }]) {
+    const refused = await create('Refused', filters);
+    assert.deepEqual([refused.status, refused.body.error, asked.length], [400, 'filter_invalid', 2], JSON.stringify(filters));
+  }
+  assert.equal((await create('Plain', { idle: 90 }, 'plain')).body.error, 'filter_invalid', 'a source without filters takes none');
 });
