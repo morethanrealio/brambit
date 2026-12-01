@@ -1341,6 +1341,11 @@
     "number_filter": "WhatsApp number",
     "number_filter_all": "Every number",
     "number_filter_own": "Main number",
+    "date_filter": "Filter by date",
+    "date_filter_from": "First day",
+    "date_filter_to": "Last day",
+    "date_filter_clear": "Clear dates",
+    "date_filter_max": "A period has at most {days} days, so the first day was moved.",
     "activity_profiles_exported": "Downloaded the profile spreadsheet"
   },
   "wa_campaigns": {

@@ -309,9 +309,9 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     },
 
     // An owner's assistant's contacts, from newest to oldest, each with its last message
-    // (lastMessage, cut at LAST_MESSAGE_MAX chars; by = the person who wrote it, when one did). antes = ultima_em of the last one on the previous page.
+    // (lastMessage, cut at LAST_MESSAGE_MAX chars; by = the person who wrote it, when one did). antes = ultimaEm of the last one on the previous page.
     // period {from, to} (YYYY-MM-DD, fuso): only the contacts with messages in it, ordered by
-    // their last one in it; mensagens and ultimaEm count only that period.
+    // their last one in it; mensagens and ultimaEm count only that period, and so does antes.
     // segment (public-support-events.mjs inSegment): only some contacts.
     // waNumber: only the WhatsApp contacts who last wrote to that registered number
     // (wa-numbers.mjs), or, with null, to the installation's; undefined = every contact.
@@ -329,7 +329,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
            ${period ? `JOIN LATERAL (SELECT max(m.criado_em) AS ultima FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) p ON p.ultima IS NOT NULL` : ''}
            LEFT JOIN LATERAL (SELECT m.role, m.sent_by_name, left(m.content, $5) AS content FROM ${S}.public_messages m
                                WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) last ON true
-          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR c.ultima_em < $3) AND ${some} ${onNumber}
+          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR ${period ? 'p.ultima' : 'c.ultima_em'} < $3) AND ${some} ${onNumber}
           ORDER BY ultima_em DESC LIMIT $4`, [agentId, userId, antes, Math.min(Math.max(1, limite | 0), CONTATOS_POR_PAGINA), LAST_MESSAGE_MAX * 2,
           ...(period ? [period.from, period.to, fuso] : []), ...sp, ...(waNumber ? [waNumber] : [])]);
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
