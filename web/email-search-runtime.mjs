@@ -296,7 +296,8 @@ export async function executeEmailSearch(c, deps = {}) {
   r.days = c.days;
   r.account = c.account || null;
   // partial = something was left out (ceiling or a message that didn't open): triggers the footer.
-  r.partial = r.truncated || r.errors.length > 0 || r.items.some(m=>m.truncated || m.links_truncated);
+  // A body cut at the reading limit is not that: the prompt block flags it on the message itself.
+  r.partial = r.truncated || r.errors.length > 0;
   return r;
 }
 
