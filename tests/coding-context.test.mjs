@@ -1,16 +1,27 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {runAgent,ToolRegistry} from '../core-proto/core.mjs';
-import {runAppTask,APP_CODING_COMPACT_TOKENS} from '../web/app-task-runner.mjs';
-import {createCodingContext,visibleCodeCoverage,DEFAULT_CODING_CONTEXT_CHARS} from '../web/coding-context.mjs';
+import {runAppTask} from '../web/app-task-runner.mjs';
+import {createCodingContext,visibleCodeCoverage,DEFAULT_CODING_CONTEXT_CHARS,MAX_CODING_CONTEXT_CHARS} from '../web/coding-context.mjs';
+import {appWorkingSet} from '../web/app-working-set.mjs';
+import {makeTogether} from '../core-proto/providers/together.mjs';
+import {TOGETHER_FLASH_MODEL} from '../core-proto/providers/together-flash-contract.mjs';
+import {makeDeepSeekFlash} from '../core-proto/deepseek/provider.mjs';
 import {filePage,retainedFilePage} from '../core-proto/file-page.mjs';
 import {fixture,memory,step,read,options,hash} from '../test-support/coding/context-fixture.mjs';
 const full=d=>JSON.parse(d.content).conteudo;
 test('default input working set and compaction trigger are doubled for app coding',async()=>{
- assert.equal(DEFAULT_CODING_CONTEXT_CHARS,144000);assert.equal(APP_CODING_COMPACT_TOKENS,48000);
+ assert.equal(DEFAULT_CODING_CONTEXT_CHARS,144000);assert.deepEqual(appWorkingSet('unlisted:model'),{contextChars:144000,compactChars:144000,tailChars:36000,pageChars:6000});
  const f=fixture(),store=memory(),task={id:'doubled-default'},ctx=createCodingContext({store,scope:'doubled',task,persist:async()=>{},currentAccess:f.listing});
  const result=JSON.stringify({ok:true,resultado:'x'.repeat(109557)}),messages=[{role:'tool',name:'resultado_sintetico',content:result}];
  await ctx.prepare({messages,consumedUpTo:1});assert.equal(messages[0].content,result);assert.equal(task.contextStats.archived,0,'the current Naval Strike raw size fits the doubled working set');
- assert.throws(()=>createCodingContext({store,scope:'invalid',task:{id:'invalid'},persist:async()=>{},maxChars:144001,currentAccess:f.listing}),/Invalid coding context bound/);
+ assert.throws(()=>createCodingContext({store,scope:'invalid',task:{id:'invalid'},persist:async()=>{},maxChars:MAX_CODING_CONTEXT_CHARS+1,currentAccess:f.listing}),/Invalid coding context bound/);
+});
+// The window is found by the name the provider factories give: a factory that names
+// itself differently would put the builder back on the default sizes with no error.
+test('the working set follows the window of the providers the builder runs on; an unlisted link keeps the default',()=>{
+ const together=makeTogether({model:TOGETHER_FLASH_MODEL}).name,official=makeDeepSeekFlash({secret:async()=>''}).name;
+ for(const name of [together,official,`${together}->fallback:${official}`])assert.deepEqual(appWorkingSet(name),{contextChars:600000,compactChars:480000,tailChars:120000,pageChars:16000});
+ for(const name of [`${together}->fallback:unlisted:model`,'fixture',undefined])assert.equal(appWorkingSet(name).contextChars,DEFAULT_CODING_CONTEXT_CHARS);
 });
 test('coding preserves old file pages below working-set bound instead of removing after four messages',async()=>{
  const f=fixture(),store=memory();let n=0;const provider={complete:async input=>{

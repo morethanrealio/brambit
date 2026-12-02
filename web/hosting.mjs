@@ -1730,7 +1730,9 @@ export function hostingTools(userId, agentId, opts = {}) {
         },
         required: ['caminho'],
       },
-      async run({ nome_do_sistema, caminho, dono, inicio, limite, hash_esperado }) {
+      // ctx comes from the app task executor, never from the model: pageChars is the
+      // page size that task's working memory allows.
+      async run({ nome_do_sistema, caminho, dono, inicio, limite, hash_esperado }, ctx) {
         const rel = String(caminho || '').replace(/^\/+/, '').trim();
         if (!rel) return { ok: false, error: 'Informe o caminho do arquivo (ex: server.js, public/index.html).' };
         const alvo = await alvoLeitura(nome_do_sistema, dono);
@@ -1745,7 +1747,7 @@ export function hostingTools(userId, agentId, opts = {}) {
         }
         const buf = Buffer.from(b64, 'base64');
         return { ...filePage({ content:buf.toString('utf8'), hash:fileHash(b64), arquivo:rel,
-          bytes:buf.length, inicio, limite, hash_esperado }), revisao:draftRevision(files), alvo_validacao:`${owner.ownerUserId}:${system}`, publicado:!!owner.app };
+          bytes:buf.length, inicio, limite, hash_esperado, maxChars:ctx?.pageChars }), revisao:draftRevision(files), alvo_validacao:`${owner.ownerUserId}:${system}`, publicado:!!owner.app };
       },
     },
     {

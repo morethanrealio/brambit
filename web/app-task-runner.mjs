@@ -1,4 +1,5 @@
-import {createCodingContext,visibleCodeCoverage,codingCompactionCut,DEFAULT_CODING_CONTEXT_CHARS} from './coding-context.mjs';
+import {createCodingContext,visibleCodeCoverage,codingCompactionCut} from './coding-context.mjs';
+import {appWorkingSet} from './app-working-set.mjs';
 import {effectState,planCapRefusal} from './coding-effects.mjs';
 import {reviewRequestNeedsClarification,editRequestNeedsClarification,scopeConflict,validScopeChange} from './app-task-scope.mjs';
 import {createAppModelCalls} from './app-model-call.mjs';
@@ -49,7 +50,6 @@ function reconcileKnownNoopPending(task) {
 // The same check on a copy: a pause waiting on this pending can be resumed, because the
 // resumed run reconciles it before anything else runs.
 export const pendingIsKnownNoop=task=>!!reconcileKnownNoopPending(copy(task));
-export const APP_CODING_COMPACT_TOKENS=48000;
 const MS=15*60_000;
 // An automatic requeue (execution_quantum/execution_window) resumes the same request with
 // no person in between, so the request itself is bounded, in model calls: an edit stops
@@ -122,14 +122,19 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     const state=createBuildState();
     // A previous validated result is not reused: permissions and current revision
     // must be checked again through hosting tools on every invocation.
-    const context=createCodingContext({store,scope,task,persist,maxChars:limits.contextChars??DEFAULT_CODING_CONTEXT_CHARS,currentAccess:async()=>{const x=await tools.run('listar_arquivos_do_app',{});return x?.ok&&(x.alvo_validacao||scope)===targetIdentity?x:{ok:false};}});
+    // Sized on the model's window; limits.contextChars only moves the collapse bound.
+    const working=appWorkingSet(provider.name);
+    const context=createCodingContext({store,scope,task,persist,maxChars:limits.contextChars??working.contextChars,pageChars:working.pageChars,currentAccess:async()=>{const x=await tools.run('listar_arquivos_do_app',{});return x?.ok&&(x.alvo_validacao||scope)===targetIdentity?x:{ok:false};}});
     let availableBeforeRead=null;
     const registry=new ToolRegistry();
-    for(const t of tools.map.values())if(READS.has(t.name)||(mode==='edicao'&&EDITS.has(t.name)))registry.add({...t,run:async args=>{
+    // The page size reaches the read tool from here, as trusted context; the model only
+    // sees it as the ceiling of `limite`.
+    const paged=t=>t.name==='ler_arquivo_do_app'&&t.parameters?.properties?.limite?{parameters:{...t.parameters,properties:{...t.parameters.properties,limite:{...t.parameters.properties.limite,maximum:working.pageChars,description:`Maximum characters per page, default ${working.pageChars}.`}}}}:{};
+    for(const t of tools.map.values())if(READS.has(t.name)||(mode==='edicao'&&EDITS.has(t.name)))registry.add({...t,...paged(t),run:async args=>{
       const current=await tools.run('listar_arquivos_do_app',{});
       if(current?.ok!==true||(current.alvo_validacao||scope)!==targetIdentity){interruptedReason='access_denied';throw new Error('APP_ACCESS_CHANGED');}
       if(t.name==='ler_arquivo_do_app'){const cached=await context.cachedRead(args,current);if(cached)return cached;}
-      return t.run(args);
+      return t.run(args,{pageChars:working.pageChars});
     }});
     registry.add({name:'recuperar_contexto_de_codigo',description:'Recovers code or a result collapsed out of this task\'s context by the given ref. Without ref, lists references with a cursor. A long historical result uses inicio/proximo_inicio. Does not re-run the original operation. Requires current access and version; an archived reference is not visible code.',parameters:{type:'object',properties:{ref:{type:'string'},cursor:{type:'integer',minimum:0},inicio:{type:'integer',minimum:0}}},run:context.recover});
     const evidence=new Map(); // Current reads or saved reads with currently verified hashes.
@@ -221,8 +226,8 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
         if(Number.isFinite(limits.quantumSteps??40)&&step>=(limits.quantumSteps??40))return {stop:'execution_quantum',text:'Progresso salvo; vou liberar o executor para outras tarefas e retomar automaticamente.'};
         if(now()-started>=cap.ms)return {stop:'execution_window',text:'A janela desta execução terminou. O progresso está salvo para retomar; isso não indica falta de créditos.'};
         if(!modelCalls.recovering&&(task.calls>=cap.calls||task.tokens+estimate(messages)+estimate(system)+32768+reportReserve>cap.tokens))return {stop:'task_budget',text:'O orçamento desta tarefa foi atingido. O progresso e as pendências estão salvos; não iniciei outra execução.'};
-        if(estimate(messages)>APP_CODING_COMPACT_TOKENS&&messages.length>14) {
-          const cut=codingCompactionCut(messages);
+        if(JSON.stringify(messages).length>working.compactChars&&messages.length>14) {
+          const cut=codingCompactionCut(messages,working.tailChars);
           if(cut>1){
             task.compactionResume={tail:copy(messages.slice(cut))};await persist();
             const summary=await wrappedProvider.complete(appTaskSummaryRequest({task,messages:messages.slice(0,cut),files:current.arquivos}),'compact');

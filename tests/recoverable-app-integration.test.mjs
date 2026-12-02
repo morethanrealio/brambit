@@ -8,6 +8,7 @@ import {draftRevision,validateDraft,validationPage} from '../web/app-draft-valid
 import {searchAppCode} from '../web/app-code-search.mjs';
 import {makeConstruirAppTool} from '../web/coding-subagent.mjs';
 import {makeAppTaskControlTool} from '../web/app-task-runner.mjs';
+import {TOGETHER_FLASH_MODEL} from '../core-proto/providers/together-flash-contract.mjs';
 import {appTaskReceipt as detailedReceipt} from '../web/app-review-receipt.mjs';
 import {rejectedEdit} from '../web/coding-effects.mjs';
 import {createAppBuildJournal} from '../web/app-build-state.mjs';
@@ -154,5 +155,16 @@ for(const language of ['pt-BR','en','es']){
  f.tools.map.get('ler_arquivo_do_app').run=async()=>{reads++;return {ok:true};};
  const p={name:'f',complete:async()=>{n++;return {stop:'tool',toolCalls:[{id:'one',name:'escrever_arquivo_do_app',args:{caminho:'a',conteudo:'x'}},{id:'two',name:'ler_arquivo_do_app',args:{caminho:'a'}}],usage:{in:10,out:10}};}};
  const out=await builder(f,store,p).run({app:'demo',modo:'edicao',objetivo:'Alterar'});eq(out.app_build.motivo,'uncertain_action');eq(writes,1);eq(reads,0);eq(n,1);ok([...store.records.values()][0].pending.mutating);
+}
+// The page of the real read tool follows the working set of the task's model, through
+// every wrapper between the task and hosting; the model cannot ask for more than that.
+for(const [name,page] of [['together:'+TOGETHER_FLASH_MODEL,16000],['fixture',6000]]){
+ const f=fixture(),store=memory();f.content.A.demo['public/big.js']=b64('const big = 1;\n'.repeat(3000));let n=0;
+ const p={name,complete:async({messages,tools})=>{n++;
+  if(n===1){eq(tools.find(t=>t.name==='ler_arquivo_do_app').parameters.properties.limite.maximum,page);return step('ler_arquivo_do_app',{caminho:'public/big.js'});}
+  if(n===2){const out=JSON.parse(messages.at(-1).content);eq(out.fim,page);eq(out.proximo_inicio,page);return step('ler_arquivo_do_app',{caminho:'public/big.js',inicio:page,limite:40000,hash_esperado:out.hash},'y');}
+  if(n===3){const out=JSON.parse(messages.at(-1).content);eq([out.inicio,out.fim],[page,page*2]);}
+  return end;}};
+ await builder(f,store,p,'page-'+page).run({app:'demo',modo:'revisao',objetivo:'Conferir'});ok(n>=3);
 }
 console.log(`PASS ${checks} real-hosting/task isolation and concurrency checks (offline)`);
