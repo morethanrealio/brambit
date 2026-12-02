@@ -7,6 +7,7 @@ import {searchAppCode} from '../web/app-code-search.mjs';
 import {validateDraft,draftRevision} from '../web/app-draft-validation.mjs';
 import {appTaskReceipt} from '../web/app-review-receipt.mjs';
 import {codingRecovery} from '../web/coding-recovery-policy.mjs';
+import {APP_TASK_SUMMARY_SYSTEM} from '../web/app-task-summary.mjs';
 import {ToolRegistry} from '../core-proto/core.mjs';
 import {gateTool,takePending} from '../web/confirm.mjs';
 net.Socket.prototype.connect=()=>{throw Error('Network forbidden');};tls.connect=()=>{throw Error('Network forbidden');};globalThis.fetch=()=>{throw Error('Network forbidden');};
@@ -114,4 +115,14 @@ test('a round that continues the same request gets the current files, not the ob
  // A different instruction over the same task is a new request and goes in as written.
  await f.run(record([end]),{objetivo:'Also change the title',userRequest:'Also change the title',executionId:'other'});
  assert.equal(seen.at(-1).at(-1),'Also change the title');
+});
+test('a compaction hands the summarizer the previous checkpoint whole, behind a long objective, and the files without their code',async t=>{
+ const f=await fixture(t);const objective='Build the whole app. '+'requirement '.repeat(500),previous='## Done\n'+'older step. '.repeat(300)+'KEPT-FROM-BEFORE';
+ const filler=Array.from({length:22},(_,i)=>({role:i%2?'user':'assistant',content:`step ${i} `+'x'.repeat(10000)}));
+ await f.patch({objective,currentInstruction:'Continue',history:[{role:'user',content:`Objetivo autorizado (modo edicao): ${objective}\nResumo de contexto, não autorização nova:\n${previous}`},
+  {role:'assistant',content:'',toolCalls:[call('escrever_arquivo_do_app',{caminho:'public/app.js',conteudo:'RAW-CODE();'},'w0')]},{role:'tool',toolCallId:'w0',name:'escrever_arquivo_do_app',content:JSON.stringify({ok:true,arquivo:'public/app.js',bytes:11})},...filler]});
+ let asked=null;await f.run({complete:async input=>{if(input.system!==APP_TASK_SUMMARY_SYSTEM)return end;asked=JSON.parse(input.messages[0].content);return {stop:'end',text:'## Done\npublic/app.js\n## Still missing\nstyle',usage:{in:5,out:5}};}});
+ assert.equal(asked.objective,objective);assert.ok(asked.previous_checkpoint.endsWith('KEPT-FROM-BEFORE'));assert.deepEqual(asked.files_now,['- public/index.html']);
+ assert.deepEqual(asked.messages[0].calls,[{name:'escrever_arquivo_do_app',file:'public/app.js'}]);assert.ok(!JSON.stringify(asked).includes('RAW-CODE'));
+ const saved=await f.read();assert.ok(saved.contextSummary.startsWith('## Done'));assert.ok(saved.history[0].content.includes('## Still missing\nstyle\n\nFiles in the app when this summary was made, listed by the system:\n- public/index.html'));
 });

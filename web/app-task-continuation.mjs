@@ -3,11 +3,15 @@
 // a user message made the model treat each round as a brand new request and start over.
 // What the model gets instead is the state of the app as the host sees it now.
 const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,200);
-export function appTaskContinuation({mode,files=[],written=[]}={}) {
-  const own=new Set(written);
+export function appFileLines(files,written) {
+  const own=new Set(written||[]);
   const listed=(Array.isArray(files)?files:[]).filter(f=>typeof f?.caminho==='string');
   const lines=listed.slice(0,80).map(f=>`- ${clean(f.caminho)}${Number.isSafeInteger(f.bytes)?` (${f.bytes} bytes)`:''}${own.has(f.caminho)?' [saved by this task]':''}`);
   if(listed.length>lines.length)lines.push(`- and ${listed.length-lines.length} more`);
+  return lines;
+}
+export function appTaskContinuation({mode,files=[],written=[]}={}) {
+  const lines=appFileLines(files,written);
   return [
     'Continue the same task from where it stopped. This is not a new request: the objective is unchanged and is in your instructions.',
     lines.length?`Files in the app right now, listed by the system:\n${lines.join('\n')}\nTrust this list and the current files over your memory of earlier steps.`:'The app has no files yet.',

@@ -11,6 +11,7 @@ import { runAgent, ToolRegistry } from '../core-proto/core.mjs';
 import { executionSignature } from '../core-proto/turn-recovery.mjs';
 import { createBuildState } from './app-build-state.mjs';
 import { appTaskContinuation } from './app-task-continuation.mjs';
+import { appTaskSummaryRequest, appTaskSummaryHead } from './app-task-summary.mjs';
 const EDITS=new Set(['escrever_arquivo_do_app','editar_arquivo_do_app','iniciar_estrutura_do_app','definir_segredo','listar_segredos','ver_logs_sistema','ver_diff','ver_historico','chamar_sistema']);
 const INSPECTIONS=new Set(['listar_segredos','ver_logs_sistema','ver_diff','ver_historico']);
 const READS=new Set(['listar_arquivos_do_app','ler_arquivo_do_app','buscar_codigo_do_app','validar_rascunho_do_app','recuperar_contexto_de_codigo']);
@@ -223,12 +224,12 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
         if(estimate(messages)>APP_CODING_COMPACT_TOKENS&&messages.length>14) {
           const cut=codingCompactionCut(messages);
           if(cut>1){
-            const old=messages.slice(0,cut).map(m=>({role:m.role,name:m.name,content:String(m.content||'').slice(0,1400)}));
             task.compactionResume={tail:copy(messages.slice(cut))};await persist();
-            const summary=await wrappedProvider.complete({system:'Resuma o estado factual de uma tarefa. Preserve objetivo, decisões, arquivos, achados e pendências. Não invente ações nem autorizações. Não cole código ou segredos.',messages:[{role:'user',content:JSON.stringify(old)}],tools:[]},'compact');
+            const summary=await wrappedProvider.complete(appTaskSummaryRequest({task,messages:messages.slice(0,cut),files:current.arquivos}),'compact');
             if(summary.stop==='end'&&summary.text?.trim()) {
               compactedAt=step;appendJournal({event:'compact',step});
-              task.history=[{role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}\nResumo de contexto, não autorização nova:\n${summary.text.slice(0,12000)}`},...messages.slice(cut)];
+              task.contextSummary=summary.text.slice(0,12000);
+              task.history=[appTaskSummaryHead({task,mode,files:current.arquivos}),...messages.slice(cut)];
               task.compactionResume=null;if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}await modelCalls.consumed();
               return {messages:copy(task.history)};
             }
@@ -323,7 +324,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
         if(await shouldPause?.())compactFailure='new_user_input';
         else{
           const summary=await wrappedProvider.complete(task.modelCall.input,'compact');
-          if(summary.stop==='end'&&summary.text?.trim()){task.history=[{role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}\nResumo de contexto, não autorização nova:\n${summary.text.slice(0,12000)}`},...task.compactionResume.tail];if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}}
+          if(summary.stop==='end'&&summary.text?.trim()){task.contextSummary=summary.text.slice(0,12000);task.history=[appTaskSummaryHead({task,mode,files:access.arquivos}),...task.compactionResume.tail];if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}}
           task.compactionResume=null;await modelCalls.consumed();
         }
       }catch(e){compactFailure=creditPauseReason(e)||'execution_error';}
