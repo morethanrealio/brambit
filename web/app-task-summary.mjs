@@ -5,6 +5,7 @@
 // checkpoint whole, the files the app has right now as the host lists them, and which file
 // each tool call was about, and answers in fixed sections.
 import { appFileLines } from './app-task-continuation.mjs';
+import { appTaskListLines, appTaskListBlock } from './app-task-list.mjs';
 const MARK='\nResumo de contexto, não autorização nova:\n';
 const isHead=m=>m?.role==='user'&&typeof m.content==='string'&&m.content.startsWith('Objetivo autorizado (modo ')&&m.content.includes(MARK);
 export const APP_TASK_SUMMARY_SYSTEM=[
@@ -14,6 +15,7 @@ export const APP_TASK_SUMMARY_SYSTEM=[
   'Still missing: compare the objective with Done and files_now and list what the objective still requires, file by file when it applies. When nothing is missing, say what is left to validate.',
   'Next step: the one action to take next.',
   'Decisions and facts to keep: choices already made, names, paths, formats and findings the next steps depend on.',
+  'task_list, when present, is the list of steps kept by whoever runs the task; the system gives it back after your checkpoint, so do not copy it. A step it marks completed counts as Done only by the rule above. Where the list and the tool results disagree, say so in Still missing.',
   'Do not invent actions or authorizations. Do not paste code or secrets. Write in the language of the objective.',
 ].join('\n');
 export function appTaskSummaryRequest({task,messages,files}) {
@@ -25,6 +27,7 @@ export function appTaskSummaryRequest({task,messages,files}) {
     ...(task.currentInstruction&&task.currentInstruction!==task.objective?{current_instruction:task.currentInstruction}:{}),
     previous_checkpoint:previous?previous.slice(0,12000):null,
     files_now:appFileLines(files,task.written),
+    ...(appTaskListLines(task.taskList).length?{task_list:appTaskListLines(task.taskList)}:{}),
     messages:messages.slice(head?1:0).map(m=>({role:m.role,name:m.name,content:String(m.content||'').slice(0,1400),
       // Which tool and which file, never the arguments: they carry code and may carry a secret.
       ...(Array.isArray(m.toolCalls)&&m.toolCalls.length?{calls:m.toolCalls.map(c=>({name:c.name,...(typeof c.args?.caminho==='string'?{file:c.args.caminho.slice(0,300)}:{})}))}:{})})),
@@ -32,6 +35,6 @@ export function appTaskSummaryRequest({task,messages,files}) {
   return {system:APP_TASK_SUMMARY_SYSTEM,messages:[{role:'user',content:JSON.stringify(input)}],tools:[]};
 }
 export function appTaskSummaryHead({task,mode,files}) {
-  const lines=appFileLines(files,task.written);
-  return {role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}${MARK}${task.contextSummary}${lines.length?`\n\nFiles in the app when this summary was made, listed by the system:\n${lines.join('\n')}`:''}`};
+  const lines=appFileLines(files,task.written),list=appTaskListBlock(task.taskList,'when this summary was made');
+  return {role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}${MARK}${task.contextSummary}${lines.length?`\n\nFiles in the app when this summary was made, listed by the system:\n${lines.join('\n')}`:''}${list?`\n\n${list}`:''}`};
 }

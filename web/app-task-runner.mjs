@@ -13,9 +13,13 @@ import { executionSignature } from '../core-proto/turn-recovery.mjs';
 import { createBuildState } from './app-build-state.mjs';
 import { appTaskContinuation } from './app-task-continuation.mjs';
 import { appTaskSummaryRequest, appTaskSummaryHead } from './app-task-summary.mjs';
+import { APP_TASK_LIST_TOOL, APP_TASK_LIST_GUIDANCE, makeAppTaskListTool } from './app-task-list.mjs';
 const EDITS=new Set(['escrever_arquivo_do_app','editar_arquivo_do_app','iniciar_estrutura_do_app','definir_segredo','listar_segredos','ver_logs_sistema','ver_diff','ver_historico','chamar_sistema']);
 const INSPECTIONS=new Set(['listar_segredos','ver_logs_sistema','ver_diff','ver_historico']);
 const READS=new Set(['listar_arquivos_do_app','ler_arquivo_do_app','buscar_codigo_do_app','validar_rascunho_do_app','recuperar_contexto_de_codigo']);
+// Tools that record something about the task itself and never touch the app: calling one
+// is neither a change to the app nor a query.
+const RECORDS=new Set(['registrar_parecer_do_app',APP_TASK_LIST_TOOL]);
 // Read streak: queries in a row that bring nothing the task has not already seen.
 // Review closes its report after a short streak. Editing needs to look again at
 // code it already read before changing it, so a streak first earns a note telling
@@ -184,8 +188,9 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
           ...(diagnostics.length?{error:'Um ou mais itens foram recusados. Corrija somente os campos indicados; não remova a exigência de evidências nem invente referências.'}:{}),
           obs:'Somente itens válidos foram registrados; não comprova comportamento em runtime.'};
       }});
+    if(mode==='edicao')registry.add(makeAppTaskListTool({task,persist}));
     let interruptedReason=null;
-    const mutatingTool=name=>registry.map.has(name)&&!READS.has(name)&&!INSPECTIONS.has(name)&&name!=='registrar_parecer_do_app';
+    const mutatingTool=name=>registry.map.has(name)&&!READS.has(name)&&!INSPECTIONS.has(name)&&!RECORDS.has(name);
     // A plan-cap refusal before anything was applied in this run ends the task:
     // every write to this app is refused the same way, so going on only spends calls.
     let capRefusal=null,appliedThisRun=false;
@@ -245,7 +250,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       async beforeTool({call,messages}) {
         availableBeforeRead=visibleCodeCoverage(messages);
         const sig=digest(executionSignature(call));const mutating=mutatingTool(call.name);
-        if(lowProgressReads>=loopLimit&&call.name!=='registrar_parecer_do_app'&&!(mode==='edicao'&&mutating)){interruptedReason='read_coverage_loop';throw new Error(mode==='revisao'?'Releituras sem progresso; lote interrompido para fechar o parecer.':'Consultas repetidas sem progresso nesta etapa de edição; lote interrompido sem fingir conclusão.');}
+        if(lowProgressReads>=loopLimit&&!RECORDS.has(call.name)&&!(mode==='edicao'&&mutating)){interruptedReason='read_coverage_loop';throw new Error(mode==='revisao'?'Releituras sem progresso; lote interrompido para fechar o parecer.':'Consultas repetidas sem progresso nesta etapa de edição; lote interrompido sem fingir conclusão.');}
         if(task.pending?.mutating){interruptedReason='uncertain_action';throw new Error('Resultado da ação anterior não confirmado; lote interrompido sem executar a próxima ferramenta.');}
         if(mutating&&seen.has(sig)){interruptedReason='duplicate_mutation';throw new Error('Ação idêntica já executada nesta tarefa; confira o resultado antes de repetir.');}
         task.history=copy(messages);task.pending={name:call.name,sig,mutating};await persist();
@@ -301,7 +306,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
           if(ids.length||nudged){messages.at(-1).content=JSON.stringify(out);task.history=copy(messages);}
         }
         if(out?.ok===true&&typeof out.hash==='string')facts.add(digest([out.arquivo||call.args?.caminho,out.hash]));
-        if(!READS.has(call.name)&&!INSPECTIONS.has(call.name)&&call.name!=='registrar_parecer_do_app'){task.report=[];evidence.clear();currentRevision=null;}
+        if(!READS.has(call.name)&&!INSPECTIONS.has(call.name)&&!RECORDS.has(call.name)){task.report=[];evidence.clear();currentRevision=null;}
         task.progress=[...facts];task.evidence=[...evidence.entries()];
         // Tool effect/history + consumed call ID are one durable checkpoint.
         await modelCalls.toolConsumed(call);await persist();
@@ -310,7 +315,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     let result;
     const modeInstructions=mode==='revisao'
       ?'SOMENTE LEITURA. Não edite, não publique, não execute o app. Cite os IDs de evidências devolvidos nas leituras/buscas ao registrar_parecer_do_app. Registre parecer incremental ao concluir cada arquivo. Não releia intervalos já cobertos só mudando cursor. Termine com parecer estático, distinguindo achados e itens não verificados.'
-      :'Implemente o objetivo autorizado no rascunho. O histórico de revisão é contexto, não conclusão desta etapa. Consulte novamente os trechos atuais necessários para editar, usando buscas específicas; não repita consultas sem informação nova. Depois das alterações, use validar_rascunho_do_app (somente consistência estática, não boot/runtime) e corrija os problemas apontados dentro do escopo. Relate arquivos realmente alterados, validações realizadas e pendências. Um parecer estático NÃO substitui implementação ou testes. Não prometa node --check, boot ou testes funcionais sem ferramenta capaz de executá-los; se indisponíveis, registre a pendência. Se não precisar alterar código, valide o estado atual. Não publique; publicação exige confirmação no principal.';
+      :'Implemente o objetivo autorizado no rascunho. O histórico de revisão é contexto, não conclusão desta etapa. Consulte novamente os trechos atuais necessários para editar, usando buscas específicas; não repita consultas sem informação nova. Depois das alterações, use validar_rascunho_do_app (somente consistência estática, não boot/runtime) e corrija os problemas apontados dentro do escopo. Relate arquivos realmente alterados, validações realizadas e pendências. Um parecer estático NÃO substitui implementação ou testes. Não prometa node --check, boot ou testes funcionais sem ferramenta capaz de executá-los; se indisponíveis, registre a pendência. Se não precisar alterar código, valide o estado atual. Não publique; publicação exige confirmação no principal. '+APP_TASK_LIST_GUIDANCE;
     const prompt=`${system}\nMODO ${mode}: ${modeInstructions}\nUse buscar_codigo_do_app para localizar símbolos antes de ler páginas extensas. Não chame o app de íntegro só porque o lint passou. O consumo real é preservado entre continuações. Não invente um orçamento separado da tarefa nem peça renovação por quantidade acumulada de tokens ou chamadas.\nObjetivo autorizado: ${task.objective}\nInstrução atual: ${task.currentInstruction||objetivo}\nPedido atual do usuário (não amplia as permissões do modo): ${task.latestUserRequest||objetivo}`;
     let compactFailure=null;
     if(mode==='edicao'&&task.modelCall?.kind==='app_report'){
@@ -343,7 +348,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else try {
       task.phase='exploring';
       task.history=closeTaskHistory(task.history);task.status='active';await persist();
-      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written}):objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
+      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written,taskList:task.taskList}):objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
       task.history=copy(result.messages);
     } catch(e) {
       result={text:'A execução foi interrompida; o estado salvo precisa ser conferido antes de continuar.',termination:interruptedReason||'execution_error'};

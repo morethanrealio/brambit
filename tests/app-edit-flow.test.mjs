@@ -119,10 +119,26 @@ test('a round that continues the same request gets the current files, not the ob
 test('a compaction hands the summarizer the previous checkpoint whole, behind a long objective, and the files without their code',async t=>{
  const f=await fixture(t);const objective='Build the whole app. '+'requirement '.repeat(500),previous='## Done\n'+'older step. '.repeat(300)+'KEPT-FROM-BEFORE';
  const filler=Array.from({length:22},(_,i)=>({role:i%2?'user':'assistant',content:`step ${i} `+'x'.repeat(10000)}));
- await f.patch({objective,currentInstruction:'Continue',history:[{role:'user',content:`Objetivo autorizado (modo edicao): ${objective}\nResumo de contexto, não autorização nova:\n${previous}`},
+ await f.patch({objective,currentInstruction:'Continue',taskList:[{content:'Write public/app.js',status:'completed'},{content:'Style the page',status:'pending'}],history:[{role:'user',content:`Objetivo autorizado (modo edicao): ${objective}\nResumo de contexto, não autorização nova:\n${previous}`},
   {role:'assistant',content:'',toolCalls:[call('escrever_arquivo_do_app',{caminho:'public/app.js',conteudo:'RAW-CODE();'},'w0')]},{role:'tool',toolCallId:'w0',name:'escrever_arquivo_do_app',content:JSON.stringify({ok:true,arquivo:'public/app.js',bytes:11})},...filler]});
  let asked=null;await f.run({complete:async input=>{if(input.system!==APP_TASK_SUMMARY_SYSTEM)return end;asked=JSON.parse(input.messages[0].content);return {stop:'end',text:'## Done\npublic/app.js\n## Still missing\nstyle',usage:{in:5,out:5}};}});
  assert.equal(asked.objective,objective);assert.ok(asked.previous_checkpoint.endsWith('KEPT-FROM-BEFORE'));assert.deepEqual(asked.files_now,['- public/index.html']);
  assert.deepEqual(asked.messages[0].calls,[{name:'escrever_arquivo_do_app',file:'public/app.js'}]);assert.ok(!JSON.stringify(asked).includes('RAW-CODE'));
- const saved=await f.read();assert.ok(saved.contextSummary.startsWith('## Done'));assert.ok(saved.history[0].content.includes('## Still missing\nstyle\n\nFiles in the app when this summary was made, listed by the system:\n- public/index.html'));
+ assert.deepEqual(asked.task_list,['1. [completed] Write public/app.js','2. [pending] Style the page']);
+ const saved=await f.read();assert.ok(saved.contextSummary.startsWith('## Done'));assert.ok(saved.history[0].content.includes('## Still missing\nstyle\n\nFiles in the app when this summary was made, listed by the system:\n- public/index.html\n\nYour task list when this summary was made'));
+ assert.ok(saved.history[0].content.includes('1. [completed] Write public/app.js\n2. [pending] Style the page\n'));
+});
+const steps=(list,id)=>call('update_task_list',{steps:list.map(([content,status])=>({content,status}))},id);
+test('writing the task list is not a change to the app: rounds that only query and replan still pause',async t=>{
+ const f=await fixture(t);f.files['public/index.html']=b64(page);let n=0;const provider={complete:async()=>batch(steps([[`look at k${n}`,'in_progress']],'l'+n),query(`id="k${n}"`,'q'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:6}),['execution_quantum','execution_quantum','no_progress']);
+ assert.equal(f.writes,0);assert.deepEqual((await f.read()).taskList,[{content:'look at k5',status:'in_progress'}]);
+});
+test('the task list comes back when a round resumes, and its lines never leave as a tool result',async t=>{
+ const f=await fixture(t);let users=null;const record=results=>{const p=sequenced(results);return {complete:async input=>{users=input.messages.filter(m=>m.role==='user').map(m=>m.content);return p.complete(input);}};};
+ await f.run(record([batch(steps([['Fix the title','completed'],['Link the page to https://made.up/page','in_progress']],'l'),write())]),{executionId:'job',limits:{quantumSteps:1}});
+ const result=(await f.read()).history.find(m=>m.role==='tool'&&m.name==='update_task_list').content;
+ assert.deepEqual(JSON.parse(result),{ok:true,pending:0,in_progress:1,completed:1});
+ await f.run(record([batch(validate()),end]),{executionId:'job'});
+ assert.ok(users.at(-1).includes('Your task list right now'));assert.ok(users.at(-1).includes('1. [completed] Fix the title\n2. [in_progress] Link the page to https://made.up/page\n'));
 });
