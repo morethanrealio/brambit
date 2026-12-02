@@ -6,6 +6,7 @@ import {createAppTaskStore} from '../web/app-task-store.mjs';
 import {searchAppCode} from '../web/app-code-search.mjs';
 import {validateDraft,draftRevision} from '../web/app-draft-validation.mjs';
 import {appTaskReceipt} from '../web/app-review-receipt.mjs';
+import {codingRecovery} from '../web/coding-recovery-policy.mjs';
 import {ToolRegistry} from '../core-proto/core.mjs';
 import {gateTool,takePending} from '../web/confirm.mjs';
 net.Socket.prototype.connect=()=>{throw Error('Network forbidden');};tls.connect=()=>{throw Error('Network forbidden');};globalThis.fetch=()=>{throw Error('Network forbidden');};
@@ -87,4 +88,20 @@ test('credit denial after a saved edit keeps task/files/usage and never buys a s
 });
 test('recovered compaction grants fresh code context, not fresh financial credit',async t=>{
  const f=await fixture(t);await f.run(sequenced([batch(query('alpha','a'),query('id="alpha"','b')),end]));const before=await f.read();await f.patch({compactionResume:{tail:[]},modelCall:{id:'compact-saved',kind:'compact',input:{system:'summary',messages:[],tools:[]},state:'observed',response:{stop:'end',text:'Resumo factual sem código.',usage:{in:7,out:2}},accounted:false,metricsApplied:false,consumedTools:[]}});const provider=sequenced([batch(query('alpha','c'),query('beta','d'),query('gamma','e'),validate()),end]);const out=await f.run(provider);assert.equal(out.ok,true);assert.equal(provider.calls,2);const saved=await f.read();assert.equal(saved.calls,before.calls+3);assert.equal(saved.tokens,before.tokens+19);assert.equal(saved.editReadState.consecutive,0);
+});
+// What the job queue does with a round: the same execution runs again for as long as the
+// round ends in a requeued reason.
+const requeued=async(f,provider,limits)=>{const reasons=[];do reasons.push((await f.run(provider,{executionId:'job',limits})).app_build.motivo);while(['execution_quantum','execution_window'].includes(reasons.at(-1))&&reasons.length<20);return reasons;};
+const page=Array.from({length:60},(_,i)=>`<p id="k${i}">text ${i}</p>`).join('\n');
+test('automatic rounds that apply no change pause the edit instead of requeueing forever',async t=>{
+ const f=await fixture(t);f.files['public/index.html']=b64(page);let n=0;const provider={complete:async()=>batch(query(`id="k${n}"`,'q'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:6}),['execution_quantum','execution_quantum','no_progress']);
+ assert.equal(f.writes,0);const saved=await f.read();assert.equal(saved.status,'paused');assert.equal(codingRecovery(saved.lastResult).canResume,true);
+ // The person resumes: a new execution, a new count.
+ assert.equal((await f.run(provider,{executionId:'job:resume:1',limits:{quantumSteps:2,idleCalls:6}})).app_build.motivo,'execution_quantum');
+});
+test('rounds that keep changing the app are not idle, and one request still has a limit of automatic rounds',async t=>{
+ const f=await fixture(t);let n=0;const provider={complete:async()=>batch(call('escrever_arquivo_do_app',{caminho:'public/index.html',conteudo:`<html>${n}</html>`},'w'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:4,requestCalls:8}),['execution_quantum','execution_quantum','execution_quantum','requeue_limit']);
+ assert.equal(f.writes,8);const saved=await f.read();assert.equal(saved.status,'paused');assert.equal(codingRecovery(saved.lastResult).canResume,true);
 });

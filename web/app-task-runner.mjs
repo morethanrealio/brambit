@@ -49,6 +49,13 @@ function reconcileKnownNoopPending(task) {
 export const pendingIsKnownNoop=task=>!!reconcileKnownNoopPending(copy(task));
 export const APP_CODING_COMPACT_TOKENS=48000;
 const MS=15*60_000;
+// An automatic requeue (execution_quantum/execution_window) resumes the same request with
+// no person in between, so the request itself is bounded, in model calls: an edit stops
+// after this many calls in a row with no change applied to the app, and any request stops
+// after this many calls in total. The pause is resumable; a new request or an explicit
+// resume starts both counts again. Sized on production jobs of 2026-12: a build that
+// completed went 80 calls before its first write, the longest one took 210 calls.
+const REQUEUE_IDLE_CALLS=120,REQUEUE_REQUEST_CALLS=480;
 // Consumed calls/tokens and elapsed-time metrics survive continuation. The
 // execution time window is operational and restarts only on an explicit invocation.
 // Limits are admission bounds, not claims of exact provider pricing/token accounting.
@@ -67,9 +74,10 @@ export function closeTaskHistory(history) {
 }
 export async function runAppTask({store,scope,executionId,objetivo,mode='revisao',reviewFiles,userRequest='',tools,provider,system,onUsage,onEvent,shouldPause,now=()=>Date.now(),limits={}}) {
   if(!['revisao','edicao'].includes(mode))throw new Error('Modo de tarefa inválido.');
-  // Only explicit caller-supplied bounds exist (test/authorized task policy).
+  // Only explicit caller-supplied budgets exist (test/authorized task policy).
   // Account admission is owned by the trusted production provider, not this
   // accumulated telemetry. No default 1M/120 and no budget reset on resume.
+  // The automatic requeue of one request has its own default bounds (autoRun below).
   const cap={calls:limits.calls??Infinity,tokens:limits.tokens??Infinity,ms:Math.min(limits.ms??MS,MS)};
   const access=tools.map.has('listar_arquivos_do_app')?await tools.run('listar_arquivos_do_app',{}):null;
   if(access?.ok!==true)return {ok:false,app_build:{version:2,modo:mode,estado:'interrompido',motivo:'access_denied',publicado:false,background:false},instrucao:'Não consegui confirmar acesso atual ao app; nenhum histórico foi carregado nem ação executada.'};
@@ -147,6 +155,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // streak stopped again on its first query after the person resumed it.
     const loopLimit=mode==='edicao'?EDIT_LOOP_LIMIT:REVIEW_LOOP_LIMIT;
     if(mode==='edicao'&&executionId&&task.lastExecutionId!==executionId&&lowProgressReads){lowProgressReads=0;task.editReadState.consecutive=0;}
+    if(!executionId||task.autoRun?.executionId!==executionId)task.autoRun={executionId:executionId||null,startCalls:task.calls,progressCalls:task.calls};
     let currentRevision=access.revisao||null,revisionChanged=false;
     const facts=new Set(task.progress),seen=new Set(task.signatures);
     let reportPhase='incremental';
@@ -234,7 +243,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       async afterTool({call,out,messages}) {
         const sig=digest(executionSignature(call));const effect=effectState(call,out);
         if(effect!=='not_applied')seen.add(sig);task.signatures=[...seen];
-        if(effect==='applied'&&mutatingTool(call.name))appliedThisRun=true;
+        if(effect==='applied'&&mutatingTool(call.name)){appliedThisRun=true;task.autoRun.progressCalls=task.calls;}
         capRefusal=planCapRefusal(call,out)||capRefusal;
         // Any write attempt, even a refused one, is the model acting on what it read;
         // re-reading after a refusal is the fix the tool asked for. The streak restarts.
@@ -330,9 +339,19 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       appendJournal({event:'interrupted',reason:result.termination,at:now()});
     }
     if(interruptedReason)result.termination=interruptedReason;
+    // The job queue requeues these two reasons for as long as they come back. Past the
+    // bounds of this request the round ends in a reason it does not requeue.
+    if(['execution_quantum','execution_window'].includes(result.termination)){
+      const idle=mode==='edicao'&&task.calls-task.autoRun.progressCalls>=(limits.idleCalls??REQUEUE_IDLE_CALLS);
+      if(idle||task.calls-task.autoRun.startCalls>=(limits.requestCalls??REQUEUE_REQUEST_CALLS)){
+        result.termination=idle?'no_progress':'requeue_limit';
+        result.text=idle?'Paused: the last rounds applied no change to the app. Nothing is running in the background.':'Paused: this request reached the limit of automatic rounds. Progress is saved; nothing is running in the background.';
+        appendJournal({event:'requeue_stopped',reason:result.termination,calls:task.calls-task.autoRun.startCalls,at:now()});
+      }
+    }
     // Structured consolidation and bounded repair share the same provider,
     // admission guard and private checkpoint. Never retry by rereading the app.
-    const closeReasons=new Set(['completed','task_budget','read_coverage_loop','no_progress','repeated_calls','step_limit','empty_end','report_resume','execution_window']);
+    const closeReasons=new Set(['completed','task_budget','read_coverage_loop','no_progress','repeated_calls','step_limit','empty_end','report_resume','execution_window','requeue_limit']);
     if(mode==='revisao'&&closeReasons.has(result.termination)&&evidence.size&&!task.pending?.mutating&&(!task.report.length||result.termination!=='completed'||task.reportOutcome?.diagnostics?.length)) {
       try {
         const closed=await closeAppReport({task,evidence,coverage:coverageTracker.summary(),tools:registry.defs,
@@ -386,7 +405,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else if(result.termination==='report_resume'&&task.reportOutcome?.status==='accepted')result.termination='completed';
     const creditPaused=['account_credit_exhausted','account_credit_reserved','credit_reservation_unavailable','credit_quote_unavailable','credit_reconciliation_required','credit_control_unavailable','provider_failure','provider_unavailable'].includes(result.termination);
     const resumableReportPhase=['consolidating','repairing'].includes(task.phase)?task.phase:['consolidating','repairing'].includes(task.nextPhase)?task.nextPhase:null;
-    task.nextPhase=(creditPaused||['execution_window','execution_quantum','new_user_input'].includes(result.termination))&&resumableReportPhase?resumableReportPhase:['report_rejected','report_partial','report_unavailable'].includes(result.termination)?'repairing':result.termination==='review_partial'?'exploring':null;
+    task.nextPhase=(creditPaused||['execution_window','execution_quantum','new_user_input','requeue_limit'].includes(result.termination))&&resumableReportPhase?resumableReportPhase:['report_rejected','report_partial','report_unavailable'].includes(result.termination)?'repairing':result.termination==='review_partial'?'exploring':null;
     const out=state.finish(result);
     out.app_build.motivo_exploracao=explorationReason;
     out.app_build.pendencias_revisao=['access_denied','target_changed'].includes(result.termination)?[]:reviewPending;
