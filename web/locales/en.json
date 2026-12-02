@@ -1423,6 +1423,8 @@
     "wa_list_filters_help": "Filters are optional. Each one you fill in narrows the list, and they apply together.",
     "wa_list_filter_from": "{filter}: first day",
     "wa_list_filter_to": "{filter}: last day",
+    "wa_list_filter_search": "Search",
+    "wa_list_filter_search_in": "Search in {filter}",
     "wa_list_create": "Create list",
     "wa_list_creating": "Creating…",
     "wa_list_created": "List created. Numbers: {total}. Left out: rows without a valid number: {invalid}; repeated numbers: {repeated}.",

@@ -14,6 +14,8 @@
   var BODY_MAX = 1024, POLL_MS = 30000;
   var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'filter_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
   var UPLOAD = 'upload';
+  // A filter with more options than this shows a search over them.
+  var OPTIONS_SEARCH_FROM = 12;
   var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state',
     'number_invalid', 'number_account'];
   var CAMPAIGN_STATUSES = ['running', 'paused', 'done', 'cancelled'];
@@ -51,6 +53,8 @@
     values.forEach(function (v) { var o = el('option', null, labelOf ? labelOf(v) : v); o.value = v; s.appendChild(o); });
     return s;
   }
+  // A text as the search compares it: no accents, no capitals.
+  function fold(s) { return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
   function input(max) {
     var i = el('input'); i.type = 'text'; if (max) i.maxLength = max;
     return i;
@@ -309,6 +313,17 @@
         if (f.kind === 'options') {
           pick.appendChild(el('label', null, f.label));
           var many = el('div', 'wa-options'), marks = f.options.map(function (o) { return check(many, o); });
+          // A long one gets a search: it hides what does not match, never what is ticked.
+          if (f.options.length > OPTIONS_SEARCH_FROM) {
+            var find = input(60), names = f.options.map(function (o) { return fold(o.label); });
+            find.type = 'search'; find.placeholder = t('wa_list_filter_search');
+            find.setAttribute('aria-label', t('wa_list_filter_search_in', { filter: f.label }));
+            find.addEventListener('input', function () {
+              var q = fold(find.value.trim());
+              marks.forEach(function (c, i) { c.parentNode.classList.toggle('hidden', !!q && !c.checked && names[i].indexOf(q) < 0); });
+            });
+            pick.appendChild(find);
+          }
           pick.appendChild(many);
           return function () { var ids = marks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); return ids.length ? ids : undefined; };
         }

@@ -1423,6 +1423,8 @@
     "wa_list_filters_help": "Los filtros son opcionales. Cada uno que completas reduce la lista, y se aplican juntos.",
     "wa_list_filter_from": "{filter}: primer día",
     "wa_list_filter_to": "{filter}: último día",
+    "wa_list_filter_search": "Buscar",
+    "wa_list_filter_search_in": "Buscar en {filter}",
     "wa_list_create": "Crear lista",
     "wa_list_creating": "Creando…",
     "wa_list_created": "Lista creada. Números: {total}. Quedaron fuera: filas sin número válido: {invalid}; números repetidos: {repeated}.",
