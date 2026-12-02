@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { runAgent, ToolRegistry } from '../core-proto/core.mjs';
 import { executionSignature } from '../core-proto/turn-recovery.mjs';
 import { createBuildState } from './app-build-state.mjs';
+import { appTaskContinuation } from './app-task-continuation.mjs';
 const EDITS=new Set(['escrever_arquivo_do_app','editar_arquivo_do_app','iniciar_estrutura_do_app','definir_segredo','listar_segredos','ver_logs_sistema','ver_diff','ver_historico','chamar_sistema']);
 const INSPECTIONS=new Set(['listar_segredos','ver_logs_sistema','ver_diff','ver_historico']);
 const READS=new Set(['listar_arquivos_do_app','ler_arquivo_do_app','buscar_codigo_do_app','validar_rascunho_do_app','recuperar_contexto_de_codigo']);
@@ -104,6 +105,9 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // A new instruction is not silently replaced by the original task objective.
     // Recover in-flight identity/uncertain effects FIRST; no dispatch is discarded.
     const currentObjective=String(objetivo).slice(0,12000);
+    // The same instruction over a task that already has history is a continuation (automatic
+    // requeue or the person resuming), not a new request.
+    const resuming=task.history.length>0&&task.currentInstruction===currentObjective;
     if(!task.modelCall&&!task.pending&&!task.compactionResume){
       task.currentInstruction=currentObjective;
       task.latestUserRequest=String(userRequest||'').slice(0,12000);
@@ -243,7 +247,8 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       async afterTool({call,out,messages}) {
         const sig=digest(executionSignature(call));const effect=effectState(call,out);
         if(effect!=='not_applied')seen.add(sig);task.signatures=[...seen];
-        if(effect==='applied'&&mutatingTool(call.name)){appliedThisRun=true;task.autoRun.progressCalls=task.calls;}
+        if(effect==='applied'&&mutatingTool(call.name)){appliedThisRun=true;task.autoRun.progressCalls=task.calls;
+          task.written=[...new Set([...(task.written||[]),call.args?.caminho,...(Array.isArray(out?.arquivos_criados)?out.arquivos_criados:[])].filter(x=>typeof x==='string'))].slice(-400);}
         capRefusal=planCapRefusal(call,out)||capRefusal;
         // Any write attempt, even a refused one, is the model acting on what it read;
         // re-reading after a refusal is the fix the tool asked for. The streak restarts.
@@ -332,7 +337,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else try {
       task.phase='exploring';
       task.history=closeTaskHistory(task.history);task.status='active';await persist();
-      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
+      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written}):objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
       task.history=copy(result.messages);
     } catch(e) {
       result={text:'A execução foi interrompida; o estado salvo precisa ser conferido antes de continuar.',termination:interruptedReason||'execution_error'};

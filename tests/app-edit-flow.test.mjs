@@ -105,3 +105,13 @@ test('rounds that keep changing the app are not idle, and one request still has 
  assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:4,requestCalls:8}),['execution_quantum','execution_quantum','execution_quantum','requeue_limit']);
  assert.equal(f.writes,8);const saved=await f.read();assert.equal(saved.status,'paused');assert.equal(codingRecovery(saved.lastResult).canResume,true);
 });
+test('a round that continues the same request gets the current files, not the objective as a new request',async t=>{
+ const f=await fixture(t);const seen=[];const record=results=>{const p=sequenced(results);return {complete:async input=>{seen.push(input.messages.filter(m=>m.role==='user').map(m=>m.content));return p.complete(input);}};};
+ await f.run(record([batch(write())]),{executionId:'job',limits:{quantumSteps:1}});
+ await f.run(record([batch(validate()),end]),{executionId:'job'});
+ const users=seen.at(-1);assert.equal(users.filter(x=>x==='Continue').length,1,'the objective is a user message only once');
+ assert.ok(users.at(-1).includes('- public/index.html [saved by this task]'));assert.ok(users.at(-1).includes('not a new request'));
+ // A different instruction over the same task is a new request and goes in as written.
+ await f.run(record([end]),{objetivo:'Also change the title',userRequest:'Also change the title',executionId:'other'});
+ assert.equal(seen.at(-1).at(-1),'Also change the title');
+});
