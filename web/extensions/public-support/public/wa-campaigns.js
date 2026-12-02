@@ -313,14 +313,15 @@
         if (f.kind === 'options') {
           pick.appendChild(el('label', null, f.label));
           var many = el('div', 'wa-options'), marks = f.options.map(function (o) { return check(many, o); });
-          // A long one gets a search: it hides what does not match, never what is ticked.
+          // A long one gets a search: it hides what does not have every word typed, never
+          // what is ticked.
           if (f.options.length > OPTIONS_SEARCH_FROM) {
             var find = input(60), names = f.options.map(function (o) { return fold(o.label); });
-            find.type = 'search'; find.placeholder = t('wa_list_filter_search');
+            find.placeholder = t('wa_list_filter_search');
             find.setAttribute('aria-label', t('wa_list_filter_search_in', { filter: f.label }));
             find.addEventListener('input', function () {
-              var q = fold(find.value.trim());
-              marks.forEach(function (c, i) { c.parentNode.classList.toggle('hidden', !!q && !c.checked && names[i].indexOf(q) < 0); });
+              var words = fold(find.value).split(/\s+/).filter(Boolean);
+              marks.forEach(function (c, i) { c.parentNode.classList.toggle('hidden', !c.checked && words.some(function (w) { return names[i].indexOf(w) < 0; })); });
             });
             pick.appendChild(find);
           }
