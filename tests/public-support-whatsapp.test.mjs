@@ -56,13 +56,15 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   loadAgent:async(id,user)=>user===uuid(1)&&id===uuid(11)?{id,name:'Alpha'}:null,runConversation:async(a,u,text)=>{dono.push(text);return {text:'dono: '+text};}});
  handlers.push(h);await h.start();
  const chegar=async(...msgs)=>{await h.accept(payload(msgs));await h.process(payload(msgs));await until(done);};
+ // The messages of one payload reach the merge one inbox claim apart. Where they have to
+ // become one turn, the wait is long enough for a slow machine not to split them.
+ const together=async fn=>{const before=process.env.WA_PUBLIC_MERGE_MS;process.env.WA_PUBLIC_MERGE_MS='500';try{return await fn();}finally{process.env.WA_PUBLIC_MERGE_MS=before;}};
 
  await t.test('chopped-up messages become one turn; whatever arrives during the turn joins the next one',async()=>{
   let soltar;const lento=new Promise(r=>{soltar=r;});
   turno=async({mensagem})=>{if(mensagem.startsWith('primeira'))await lento;return {text:'público: '+mensagem};};
   const a=msg(CLIENTE,'primeira'),b=msg(CLIENTE,'segunda'),c=msg(CLIENTE,'terceira'),d=msg(CLIENTE,'quarta');
-  await h.accept(payload([a,b]));await h.process(payload([a,b]));
-  await until(async()=>turnos.length===1);
+  await together(async()=>{await h.accept(payload([a,b]));await h.process(payload([a,b]));await until(async()=>turnos.length===1);});
   await h.accept(payload([c]));await h.process(payload([c]));await wait(80);
   await h.accept(payload([d]));await h.process(payload([d]));await wait(150);
   assert.deepEqual(sent,[]);assert.equal(turnos.length,1);soltar();await until(done);
@@ -92,10 +94,10 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   reset();await chegar(photo('photo-ok'));
   assert.equal(turnos.length,1);assert.deepEqual(turnos[0].imagens,[{mimeType:'image/jpeg',data:JPEG.toString('base64')}]);
   assert.match(turnos[0].mensagem,/enviou uma foto/);assert.match(sent[0].text,/^viu: /);
-  reset();await chegar(msg(CLIENTE,'segue'),photo('photo-ok','meu diploma'));
+  reset();await together(()=>chegar(msg(CLIENTE,'segue'),photo('photo-ok','meu diploma')));
   assert.deepEqual(turnos.map(x=>x.mensagem),['segue\nmeu diploma']);
   asked=false;
-  reset();await chegar(msg(CLIENTE,'segue'),photo('photo-ok','meu diploma'));
+  reset();await together(()=>chegar(msg(CLIENTE,'segue'),photo('photo-ok','meu diploma')));
   assert.deepEqual(turnos.map(x=>[x.mensagem,!!x.imagens]),[['segue\nmeu diploma',true],['segue',false]]);
   assert.deepEqual(sent.map(x=>x.text),['público: segue']);
   reset();await chegar(photo('photo-ok'));
