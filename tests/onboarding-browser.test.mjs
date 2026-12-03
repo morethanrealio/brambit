@@ -44,7 +44,9 @@ async function fixture({me=structuredClone(meBase),state=structuredClone(ready),
  const mount=()=>page.evaluate(async(config)=>{document.body.classList.remove('booting');const {mountWizard}=await import('/onboarding.mjs');window.wizard=mountWizard({generic:{id:'geral',name:'Brambs',goal:'Assistente completo',instructions:'Ajude a pessoa',connect:['gmail','calendar','docs','drive'],tasks:[]},config:()=>config,showApp:on=>document.getElementById('app').classList.toggle('hidden',!on),enterHome:(me,task,threadId)=>{window.entered={me,task,threadId};document.getElementById('app').classList.remove('hidden')}})},config);
  await mount();
  const boot=(just=false,oauth=null)=>page.evaluate(({me,just,oauth})=>window.wizard.boot(me,just,oauth),{me,just,oauth});
- const finish=async(name)=>{assert.deepEqual(errors,[],name+' console');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' overflow');await page.screenshot({path:out+'/'+name+'.png',fullPage:true});checks++;await page.close()};return {page,boot,finish,calls,reload:async()=>{await page.reload();await mount();},getState:()=>current,setFail:n=>{failures=n},setIdle:n=>{idles=n}};
+ const finish=async(name)=>{assert.deepEqual(errors,[],name+' console');assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' overflow');await page.screenshot({path:out+'/'+name+'.png',fullPage:true});checks++;await page.close()};// Waits for a call the page makes after its own requests, however long the machine takes; the assert after it says what was expected.
+ const called=async match=>{for(let i=0;i<200&&!calls.some(match);i++)await page.waitForTimeout(25);};
+ return {page,boot,finish,calls,called,reload:async()=>{await page.reload();await mount();},getState:()=>current,setFail:n=>{failures=n},setIdle:n=>{idles=n}};
 }
 try{
  for(const language of ['pt-BR','en','es']){const f=await fixture({language});await f.boot();await f.page.locator('#wowUseful').waitFor({state:'visible'});await f.page.click('#wowUseful');await f.page.waitForFunction(()=>document.querySelector('#wowUseful').getAttribute('aria-pressed')==='true');assert.equal(f.calls.filter(x=>x.path==='/api/onboard').length,0);await f.page.click('#wowNeedsWork');await f.page.waitForFunction(()=>document.querySelector('#wowNeedsWork').getAttribute('aria-pressed')==='true');await f.page.click('#wowRefine');await f.reload();await f.boot();await f.page.locator('#wizDoneBtn').waitFor({state:'visible'});await f.page.click('#wizDoneBtn');await f.page.waitForFunction(()=>!!window.entered);assert.match((await f.page.evaluate(()=>window.entered)).task,/Seu resultado personalizado/);assert.equal(f.calls.filter(x=>x.path==='/api/onboard').length,0);await f.finish('feedback-refinement-'+language)}
@@ -76,7 +78,7 @@ try{
   const back=await f.page.locator('#wizConnBack').boundingBox(),skip=await f.page.locator('#wizConnSkip').boundingBox();
   assert.equal(await f.page.locator('#wizConnSkip').innerText(),'Continuar sem conectar');assert(back&&skip);assert(Math.abs(back.y-skip.y)<2,'footer links must share a row');assert(skip.x>back.x);assert.equal(await f.page.locator('.connect-actions #wizConnSkip').count(),0);
   await f.page.screenshot({path:out+'/connection-default-'+width+'.png',fullPage:true});
-  await f.page.locator('#wizTrustDetails summary').click();await f.page.waitForTimeout(100);
+  await f.page.locator('#wizTrustDetails summary').click();await f.called(x=>x.body.event==='security_viewed');await f.called(x=>x.body.event==='security_details_opened');
   assert(f.calls.some(x=>x.path==='/api/onboard/touch'&&x.body.event==='security_viewed'));assert(f.calls.some(x=>x.body.event==='security_details_opened'));
   assert(!await f.page.locator('#wizStep-connect').getByText('Acesso só de leitura por enquanto.',{exact:false}).count());
   await f.page.screenshot({path:out+'/connection-trust-'+width+'.png',fullPage:true});await f.page.locator('#wizConnBtn').scrollIntoViewIfNeeded();await f.page.screenshot({path:out+'/connection-actions-'+width+'.png',fullPage:true});
@@ -97,7 +99,7 @@ try{
   assert.equal(await f.page.locator('#wizConnProviders').isVisible(),false);assert.doesNotMatch(await f.page.locator('#wizStep-connect').innerText(),/CASA|SOC 2|Drive|Gmail/);
   await f.page.click('#wizConnBtn');assert.equal(await f.page.locator('#wizConnProviders').isVisible(),true);assert.equal(await f.page.locator('#wizConnEmail').isChecked(),false);
   if(email)await f.page.check('#wizConnEmail');await f.page.screenshot({path:out+'/provider-choice-'+provider+'-'+email+'.png',fullPage:true});
-  await f.page.click(provider==='google'?'#wizConnGoogle':'#wizConnMsRow');await f.page.waitForTimeout(100);
+  await f.page.click(provider==='google'?'#wizConnGoogle':'#wizConnMsRow');await f.called(c=>c.path==='/api/connect/'+provider+'/start');
   const call=f.calls.find(c=>c.path==='/api/connect/'+provider+'/start');assert(call);assert.equal(new URLSearchParams(call.query).get('services'),email?'calendar,gmail':'calendar');assert(f.calls.some(c=>c.body.event==='connection_started'&&c.body.provider===provider));await f.finish('scope-'+provider+'-'+email);
  }
  {const f=await fixture({state:{registered:true,agentId:A,step:'connect',status:'idle'},me:{...structuredClone(meBase),connected:[],providers:['microsoft'],microsoftServices:[]}});await f.boot(true);assert(await f.page.locator('#wizConnErr').isVisible());assert(!f.calls.some(c=>c.path==='/api/onboard'));await f.finish('microsoft-identity-only-not-context')}
