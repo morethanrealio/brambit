@@ -1,6 +1,6 @@
 {
   "name": "brambit",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "main": "index.js",
   "imports": {
     "#provider-rules": "./core-proto/providers/rules.mjs"
