@@ -2775,6 +2775,7 @@
       "new_input": "Progress saved so your new instruction can be taken into account.",
       "quantum": "Progress saved; I'll free the runner for other tasks and resume automatically.",
       "window": "Progress saved; the run is waiting to be resumed.",
+      "requeue_limit": "Paused: this request reached the limit of automatic rounds. Nothing is running in the background.",
       "unconfirmed_effect": "The command finished without enough confirmation of its effect. I kept the state and did not repeat it or run anything else.",
       "finished_without_text": "The run finished without a written confirmation that it was done."
     },
