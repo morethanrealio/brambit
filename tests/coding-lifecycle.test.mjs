@@ -4,6 +4,7 @@ import {createCodingJobs,codingControlIntent,codingJobScope} from '../web/coding
 import {makeAppTaskControlTool,runAppTask} from '../web/app-task-runner.mjs';
 import {ExecutionCreditError} from '../web/execution-error.mjs';
 import {runCodingTask} from '../web/coding-task-runner.mjs';
+import {codingExecutionId} from '../web/coding-recovery-policy.mjs';
 import {effectState,rejectedEdit} from '../web/coding-effects.mjs';
 import {executionSignature} from '../core-proto/turn-recovery.mjs';
 import {createHash} from 'node:crypto';
@@ -191,6 +192,23 @@ test('operational window and execution quantum requeue internally rather than as
   await jobs.submit(identity,{kind:'advanced'},'req-'+reason);await jobs.drive(codingJobScope(identity));assert.equal((await jobs.status(identity)).programming_job.state,'queued');assert.equal(deliveries,0);
   await jobs.drive(codingJobScope(identity));assert.equal(n,2);assert.equal(deliveries,1);
  }
+});
+// The queue and the real runner together: a model that never finishes and never repeats a call.
+test('advanced stops requeueing a request that never finishes; a resume starts a new count',{todo:'no bound on automatic rounds yet'},async()=>{
+ const store=memory(),tasks=memory();let n=0,deliveries=0;const tools=new ToolRegistry().add({name:'ler_arquivo',run:async()=>'read'});
+ const provider={complete:async()=>({stop:'tool',toolCalls:[{id:'c'+ ++n,name:'ler_arquivo',args:{path:'file'+n}}],usage:{in:2,out:1}})};
+ const jobs=createCodingJobs({store,deliver:async()=>{deliveries++;},execute:job=>runCodingTask({store:tasks,scope:'advanced',executionId:codingExecutionId(job),
+  target:'project-A',objetivo:'Never done',tools,provider,authorize:async()=>true,quantumSteps:2,requestCalls:8})});
+ const scope=codingJobScope(identity),job=async()=>(await jobs.status(identity)).programming_job;
+ const rounds=async()=>{let count=0;do{await jobs.drive(scope);count++;}while((await job()).state==='queued'&&count<20);return count;};
+ await jobs.submit(identity,{kind:'advanced',policy:'policy'},'req');
+ assert.equal(await rounds(),4);assert.equal(n,8);assert.equal(deliveries,1);
+ const paused=await job();assert.equal(paused.state,'paused');assert.equal(paused.recovery.reason,'requeue_limit');assert.equal(paused.recovery.canResume,true);
+ // Driving the paused job again runs nothing.
+ await jobs.drive(scope);assert.equal(n,8);
+ // The person resumes: a new execution, a new count.
+ await jobs.resume(identity,{policy:'policy',requestId:'resume-1'});
+ assert.equal(await rounds(),4);assert.equal(n,16);assert.equal((await job()).recovery.reason,'requeue_limit');
 });
 test('parent stops after accepted job and closes skipped tool-call pairs',async()=>{
  let sideEffects=0,calls=0;const tools=new ToolRegistry().add({name:'codar',run:async()=>({programming_job:{background:true},text:'queued'})}).add({name:'danger',run:async()=>{sideEffects++;}});
