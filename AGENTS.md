@@ -159,6 +159,30 @@ normal path and a write still stops at the confirmation card. A turn that prunes
 `abrir_ferramentas` from its registry (onboarding, curation routines) keeps every
 group closed.
 
+## App builder tasks
+
+`construir_app` runs an app task (`web/app-task-runner.mjs`) in rounds of 40
+steps; the job queue runs a round that ends in `execution_quantum` or
+`execution_window` again by itself, with no person in between. What keeps that
+from going on forever:
+
+- The request is bounded in model calls. In edit mode, `REQUEUE_IDLE_CALLS` calls
+  in a row with no change applied to the app end it with `no_progress`, and
+  `REQUEUE_REQUEST_CALLS` calls in all end any request with `requeue_limit`. Only
+  an applied change counts as progress: a new tool that does not change the app
+  goes in `READS`, `INSPECTIONS` or `RECORDS`, or calling it would reset the
+  count.
+- A round that resumes gets the files the app has now, not the request again
+  (`web/app-task-continuation.mjs`), and a summary gets the previous checkpoint
+  whole (`web/app-task-summary.mjs`).
+- The working memory follows the context window the model's provider declares
+  (`web/app-working-set.mjs`). A provider name that is not in `WINDOW_TOKENS`
+  keeps the default sizes, and an app larger than those is read over and over:
+  a new model route for the builder needs its window there.
+- In edit mode the model keeps a task list (`update_task_list`,
+  `web/app-task-list.mjs`), saved in the task record and given back at the head
+  of a summary and when a task resumes. It is a plan, never evidence.
+
 ## Checks CI runs on every pull request
 
 - `web/server.mjs` and `web/db.mjs` may only shrink

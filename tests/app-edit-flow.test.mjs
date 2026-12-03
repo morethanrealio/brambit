@@ -6,6 +6,8 @@ import {createAppTaskStore} from '../web/app-task-store.mjs';
 import {searchAppCode} from '../web/app-code-search.mjs';
 import {validateDraft,draftRevision} from '../web/app-draft-validation.mjs';
 import {appTaskReceipt} from '../web/app-review-receipt.mjs';
+import {codingRecovery} from '../web/coding-recovery-policy.mjs';
+import {APP_TASK_SUMMARY_SYSTEM} from '../web/app-task-summary.mjs';
 import {ToolRegistry} from '../core-proto/core.mjs';
 import {gateTool,takePending} from '../web/confirm.mjs';
 net.Socket.prototype.connect=()=>{throw Error('Network forbidden');};tls.connect=()=>{throw Error('Network forbidden');};globalThis.fetch=()=>{throw Error('Network forbidden');};
@@ -87,4 +89,56 @@ test('credit denial after a saved edit keeps task/files/usage and never buys a s
 });
 test('recovered compaction grants fresh code context, not fresh financial credit',async t=>{
  const f=await fixture(t);await f.run(sequenced([batch(query('alpha','a'),query('id="alpha"','b')),end]));const before=await f.read();await f.patch({compactionResume:{tail:[]},modelCall:{id:'compact-saved',kind:'compact',input:{system:'summary',messages:[],tools:[]},state:'observed',response:{stop:'end',text:'Resumo factual sem código.',usage:{in:7,out:2}},accounted:false,metricsApplied:false,consumedTools:[]}});const provider=sequenced([batch(query('alpha','c'),query('beta','d'),query('gamma','e'),validate()),end]);const out=await f.run(provider);assert.equal(out.ok,true);assert.equal(provider.calls,2);const saved=await f.read();assert.equal(saved.calls,before.calls+3);assert.equal(saved.tokens,before.tokens+19);assert.equal(saved.editReadState.consecutive,0);
+});
+// What the job queue does with a round: the same execution runs again for as long as the
+// round ends in a requeued reason.
+const requeued=async(f,provider,limits)=>{const reasons=[];do reasons.push((await f.run(provider,{executionId:'job',limits})).app_build.motivo);while(['execution_quantum','execution_window'].includes(reasons.at(-1))&&reasons.length<20);return reasons;};
+const page=Array.from({length:60},(_,i)=>`<p id="k${i}">text ${i}</p>`).join('\n');
+test('automatic rounds that apply no change pause the edit instead of requeueing forever',async t=>{
+ const f=await fixture(t);f.files['public/index.html']=b64(page);let n=0;const provider={complete:async()=>batch(query(`id="k${n}"`,'q'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:6}),['execution_quantum','execution_quantum','no_progress']);
+ assert.equal(f.writes,0);const saved=await f.read();assert.equal(saved.status,'paused');assert.equal(codingRecovery(saved.lastResult).canResume,true);
+ // The person resumes: a new execution, a new count.
+ assert.equal((await f.run(provider,{executionId:'job:resume:1',limits:{quantumSteps:2,idleCalls:6}})).app_build.motivo,'execution_quantum');
+});
+test('rounds that keep changing the app are not idle, and one request still has a limit of automatic rounds',async t=>{
+ const f=await fixture(t);let n=0;const provider={complete:async()=>batch(call('escrever_arquivo_do_app',{caminho:'public/index.html',conteudo:`<html>${n}</html>`},'w'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:4,requestCalls:8}),['execution_quantum','execution_quantum','execution_quantum','requeue_limit']);
+ assert.equal(f.writes,8);const saved=await f.read();assert.equal(saved.status,'paused');assert.equal(codingRecovery(saved.lastResult).canResume,true);
+});
+test('a round that continues the same request gets the current files, not the objective as a new request',async t=>{
+ const f=await fixture(t);const seen=[];const record=results=>{const p=sequenced(results);return {complete:async input=>{seen.push(input.messages.filter(m=>m.role==='user').map(m=>m.content));return p.complete(input);}};};
+ await f.run(record([batch(write())]),{executionId:'job',limits:{quantumSteps:1}});
+ await f.run(record([batch(validate()),end]),{executionId:'job'});
+ const users=seen.at(-1);assert.equal(users.filter(x=>x==='Continue').length,1,'the objective is a user message only once');
+ assert.ok(users.at(-1).includes('- public/index.html [saved by this task]'));assert.ok(users.at(-1).includes('not a new request'));
+ // A different instruction over the same task is a new request and goes in as written.
+ await f.run(record([end]),{objetivo:'Also change the title',userRequest:'Also change the title',executionId:'other'});
+ assert.equal(seen.at(-1).at(-1),'Also change the title');
+});
+test('a compaction hands the summarizer the previous checkpoint whole, behind a long objective, and the files without their code',async t=>{
+ const f=await fixture(t);const objective='Build the whole app. '+'requirement '.repeat(500),previous='## Done\n'+'older step. '.repeat(300)+'KEPT-FROM-BEFORE';
+ const filler=Array.from({length:22},(_,i)=>({role:i%2?'user':'assistant',content:`step ${i} `+'x'.repeat(10000)}));
+ await f.patch({objective,currentInstruction:'Continue',taskList:[{content:'Write public/app.js',status:'completed'},{content:'Style the page',status:'pending'}],history:[{role:'user',content:`Objetivo autorizado (modo edicao): ${objective}\nResumo de contexto, não autorização nova:\n${previous}`},
+  {role:'assistant',content:'',toolCalls:[call('escrever_arquivo_do_app',{caminho:'public/app.js',conteudo:'RAW-CODE();'},'w0')]},{role:'tool',toolCallId:'w0',name:'escrever_arquivo_do_app',content:JSON.stringify({ok:true,arquivo:'public/app.js',bytes:11})},...filler]});
+ let asked=null;await f.run({complete:async input=>{if(input.system!==APP_TASK_SUMMARY_SYSTEM)return end;asked=JSON.parse(input.messages[0].content);return {stop:'end',text:'## Done\npublic/app.js\n## Still missing\nstyle',usage:{in:5,out:5}};}});
+ assert.equal(asked.objective,objective);assert.ok(asked.previous_checkpoint.endsWith('KEPT-FROM-BEFORE'));assert.deepEqual(asked.files_now,['- public/index.html']);
+ assert.deepEqual(asked.messages[0].calls,[{name:'escrever_arquivo_do_app',file:'public/app.js'}]);assert.ok(!JSON.stringify(asked).includes('RAW-CODE'));
+ assert.deepEqual(asked.task_list,['1. [completed] Write public/app.js','2. [pending] Style the page']);
+ const saved=await f.read();assert.ok(saved.contextSummary.startsWith('## Done'));assert.ok(saved.history[0].content.includes('## Still missing\nstyle\n\nFiles in the app when this summary was made, listed by the system:\n- public/index.html\n\nYour task list when this summary was made'));
+ assert.ok(saved.history[0].content.includes('1. [completed] Write public/app.js\n2. [pending] Style the page\n'));
+});
+const steps=(list,id)=>call('update_task_list',{steps:list.map(([content,status])=>({content,status}))},id);
+test('writing the task list is not a change to the app: rounds that only query and replan still pause',async t=>{
+ const f=await fixture(t);f.files['public/index.html']=b64(page);let n=0;const provider={complete:async()=>batch(steps([[`look at k${n}`,'in_progress']],'l'+n),query(`id="k${n}"`,'q'+n++))};
+ assert.deepEqual(await requeued(f,provider,{quantumSteps:2,idleCalls:6}),['execution_quantum','execution_quantum','no_progress']);
+ assert.equal(f.writes,0);assert.deepEqual((await f.read()).taskList,[{content:'look at k5',status:'in_progress'}]);
+});
+test('the task list comes back when a round resumes, and its lines never leave as a tool result',async t=>{
+ const f=await fixture(t);let users=null;const record=results=>{const p=sequenced(results);return {complete:async input=>{users=input.messages.filter(m=>m.role==='user').map(m=>m.content);return p.complete(input);}};};
+ await f.run(record([batch(steps([['Fix the title','completed'],['Link the page to https://made.up/page','in_progress']],'l'),write())]),{executionId:'job',limits:{quantumSteps:1}});
+ const result=(await f.read()).history.find(m=>m.role==='tool'&&m.name==='update_task_list').content;
+ assert.deepEqual(JSON.parse(result),{ok:true,pending:0,in_progress:1,completed:1});
+ await f.run(record([batch(validate()),end]),{executionId:'job'});
+ assert.ok(users.at(-1).includes('Your task list right now'));assert.ok(users.at(-1).includes('1. [completed] Fix the title\n2. [in_progress] Link the page to https://made.up/page\n'));
 });

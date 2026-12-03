@@ -1,4 +1,5 @@
-import {createCodingContext,visibleCodeCoverage,codingCompactionCut,DEFAULT_CODING_CONTEXT_CHARS} from './coding-context.mjs';
+import {createCodingContext,visibleCodeCoverage,codingCompactionCut} from './coding-context.mjs';
+import {appWorkingSet} from './app-working-set.mjs';
 import {effectState,planCapRefusal} from './coding-effects.mjs';
 import {reviewRequestNeedsClarification,editRequestNeedsClarification,scopeConflict,validScopeChange} from './app-task-scope.mjs';
 import {createAppModelCalls} from './app-model-call.mjs';
@@ -10,9 +11,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { runAgent, ToolRegistry } from '../core-proto/core.mjs';
 import { executionSignature } from '../core-proto/turn-recovery.mjs';
 import { createBuildState } from './app-build-state.mjs';
+import { appTaskContinuation } from './app-task-continuation.mjs';
+import { appTaskSummaryRequest, appTaskSummaryHead } from './app-task-summary.mjs';
+import { APP_TASK_LIST_TOOL, APP_TASK_LIST_GUIDANCE, makeAppTaskListTool } from './app-task-list.mjs';
 const EDITS=new Set(['escrever_arquivo_do_app','editar_arquivo_do_app','iniciar_estrutura_do_app','definir_segredo','listar_segredos','ver_logs_sistema','ver_diff','ver_historico','chamar_sistema']);
 const INSPECTIONS=new Set(['listar_segredos','ver_logs_sistema','ver_diff','ver_historico']);
 const READS=new Set(['listar_arquivos_do_app','ler_arquivo_do_app','buscar_codigo_do_app','validar_rascunho_do_app','recuperar_contexto_de_codigo']);
+// Tools that record something about the task itself and never touch the app: calling one
+// is neither a change to the app nor a query.
+const RECORDS=new Set(['registrar_parecer_do_app',APP_TASK_LIST_TOOL]);
 // Read streak: queries in a row that bring nothing the task has not already seen.
 // Review closes its report after a short streak. Editing needs to look again at
 // code it already read before changing it, so a streak first earns a note telling
@@ -47,8 +54,14 @@ function reconcileKnownNoopPending(task) {
 // The same check on a copy: a pause waiting on this pending can be resumed, because the
 // resumed run reconciles it before anything else runs.
 export const pendingIsKnownNoop=task=>!!reconcileKnownNoopPending(copy(task));
-export const APP_CODING_COMPACT_TOKENS=48000;
 const MS=15*60_000;
+// An automatic requeue (execution_quantum/execution_window) resumes the same request with
+// no person in between, so the request itself is bounded, in model calls: an edit stops
+// after this many calls in a row with no change applied to the app, and any request stops
+// after this many calls in total. The pause is resumable; a new request or an explicit
+// resume starts both counts again. Sized on production jobs of 2026-12: a build that
+// completed went 80 calls before its first write, the longest one took 210 calls.
+const REQUEUE_IDLE_CALLS=120,REQUEUE_REQUEST_CALLS=480;
 // Consumed calls/tokens and elapsed-time metrics survive continuation. The
 // execution time window is operational and restarts only on an explicit invocation.
 // Limits are admission bounds, not claims of exact provider pricing/token accounting.
@@ -67,9 +80,10 @@ export function closeTaskHistory(history) {
 }
 export async function runAppTask({store,scope,executionId,objetivo,mode='revisao',reviewFiles,userRequest='',tools,provider,system,onUsage,onEvent,shouldPause,now=()=>Date.now(),limits={}}) {
   if(!['revisao','edicao'].includes(mode))throw new Error('Modo de tarefa inválido.');
-  // Only explicit caller-supplied bounds exist (test/authorized task policy).
+  // Only explicit caller-supplied budgets exist (test/authorized task policy).
   // Account admission is owned by the trusted production provider, not this
   // accumulated telemetry. No default 1M/120 and no budget reset on resume.
+  // The automatic requeue of one request has its own default bounds (autoRun below).
   const cap={calls:limits.calls??Infinity,tokens:limits.tokens??Infinity,ms:Math.min(limits.ms??MS,MS)};
   const access=tools.map.has('listar_arquivos_do_app')?await tools.run('listar_arquivos_do_app',{}):null;
   if(access?.ok!==true)return {ok:false,app_build:{version:2,modo:mode,estado:'interrompido',motivo:'access_denied',publicado:false,background:false},instrucao:'Não consegui confirmar acesso atual ao app; nenhum histórico foi carregado nem ação executada.'};
@@ -96,6 +110,9 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // A new instruction is not silently replaced by the original task objective.
     // Recover in-flight identity/uncertain effects FIRST; no dispatch is discarded.
     const currentObjective=String(objetivo).slice(0,12000);
+    // The same instruction over a task that already has history is a continuation (automatic
+    // requeue or the person resuming), not a new request.
+    const resuming=task.history.length>0&&task.currentInstruction===currentObjective;
     if(!task.modelCall&&!task.pending&&!task.compactionResume){
       task.currentInstruction=currentObjective;
       task.latestUserRequest=String(userRequest||'').slice(0,12000);
@@ -109,14 +126,19 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     const state=createBuildState();
     // A previous validated result is not reused: permissions and current revision
     // must be checked again through hosting tools on every invocation.
-    const context=createCodingContext({store,scope,task,persist,maxChars:limits.contextChars??DEFAULT_CODING_CONTEXT_CHARS,currentAccess:async()=>{const x=await tools.run('listar_arquivos_do_app',{});return x?.ok&&(x.alvo_validacao||scope)===targetIdentity?x:{ok:false};}});
+    // Sized on the model's window; limits.contextChars only moves the collapse bound.
+    const working=appWorkingSet(provider.name);
+    const context=createCodingContext({store,scope,task,persist,maxChars:limits.contextChars??working.contextChars,pageChars:working.pageChars,currentAccess:async()=>{const x=await tools.run('listar_arquivos_do_app',{});return x?.ok&&(x.alvo_validacao||scope)===targetIdentity?x:{ok:false};}});
     let availableBeforeRead=null;
     const registry=new ToolRegistry();
-    for(const t of tools.map.values())if(READS.has(t.name)||(mode==='edicao'&&EDITS.has(t.name)))registry.add({...t,run:async args=>{
+    // The page size reaches the read tool from here, as trusted context; the model only
+    // sees it as the ceiling of `limite`.
+    const paged=t=>t.name==='ler_arquivo_do_app'&&t.parameters?.properties?.limite?{parameters:{...t.parameters,properties:{...t.parameters.properties,limite:{...t.parameters.properties.limite,maximum:working.pageChars,description:`Maximum characters per page, default ${working.pageChars}.`}}}}:{};
+    for(const t of tools.map.values())if(READS.has(t.name)||(mode==='edicao'&&EDITS.has(t.name)))registry.add({...t,...paged(t),run:async args=>{
       const current=await tools.run('listar_arquivos_do_app',{});
       if(current?.ok!==true||(current.alvo_validacao||scope)!==targetIdentity){interruptedReason='access_denied';throw new Error('APP_ACCESS_CHANGED');}
       if(t.name==='ler_arquivo_do_app'){const cached=await context.cachedRead(args,current);if(cached)return cached;}
-      return t.run(args);
+      return t.run(args,{pageChars:working.pageChars});
     }});
     registry.add({name:'recuperar_contexto_de_codigo',description:'Recovers code or a result collapsed out of this task\'s context by the given ref. Without ref, lists references with a cursor. A long historical result uses inicio/proximo_inicio. Does not re-run the original operation. Requires current access and version; an archived reference is not visible code.',parameters:{type:'object',properties:{ref:{type:'string'},cursor:{type:'integer',minimum:0},inicio:{type:'integer',minimum:0}}},run:context.recover});
     const evidence=new Map(); // Current reads or saved reads with currently verified hashes.
@@ -147,6 +169,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // streak stopped again on its first query after the person resumed it.
     const loopLimit=mode==='edicao'?EDIT_LOOP_LIMIT:REVIEW_LOOP_LIMIT;
     if(mode==='edicao'&&executionId&&task.lastExecutionId!==executionId&&lowProgressReads){lowProgressReads=0;task.editReadState.consecutive=0;}
+    if(!executionId||task.autoRun?.executionId!==executionId)task.autoRun={executionId:executionId||null,startCalls:task.calls,progressCalls:task.calls};
     let currentRevision=access.revisao||null,revisionChanged=false;
     const facts=new Set(task.progress),seen=new Set(task.signatures);
     let reportPhase='incremental';
@@ -165,8 +188,9 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
           ...(diagnostics.length?{error:'Um ou mais itens foram recusados. Corrija somente os campos indicados; não remova a exigência de evidências nem invente referências.'}:{}),
           obs:'Somente itens válidos foram registrados; não comprova comportamento em runtime.'};
       }});
+    if(mode==='edicao')registry.add(makeAppTaskListTool({task,persist}));
     let interruptedReason=null;
-    const mutatingTool=name=>registry.map.has(name)&&!READS.has(name)&&!INSPECTIONS.has(name)&&name!=='registrar_parecer_do_app';
+    const mutatingTool=name=>registry.map.has(name)&&!READS.has(name)&&!INSPECTIONS.has(name)&&!RECORDS.has(name);
     // A plan-cap refusal before anything was applied in this run ends the task:
     // every write to this app is refused the same way, so going on only spends calls.
     let capRefusal=null,appliedThisRun=false;
@@ -207,15 +231,15 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
         if(Number.isFinite(limits.quantumSteps??40)&&step>=(limits.quantumSteps??40))return {stop:'execution_quantum',text:'Progresso salvo; vou liberar o executor para outras tarefas e retomar automaticamente.'};
         if(now()-started>=cap.ms)return {stop:'execution_window',text:'A janela desta execução terminou. O progresso está salvo para retomar; isso não indica falta de créditos.'};
         if(!modelCalls.recovering&&(task.calls>=cap.calls||task.tokens+estimate(messages)+estimate(system)+32768+reportReserve>cap.tokens))return {stop:'task_budget',text:'O orçamento desta tarefa foi atingido. O progresso e as pendências estão salvos; não iniciei outra execução.'};
-        if(estimate(messages)>APP_CODING_COMPACT_TOKENS&&messages.length>14) {
-          const cut=codingCompactionCut(messages);
+        if(JSON.stringify(messages).length>working.compactChars&&messages.length>14) {
+          const cut=codingCompactionCut(messages,working.tailChars);
           if(cut>1){
-            const old=messages.slice(0,cut).map(m=>({role:m.role,name:m.name,content:String(m.content||'').slice(0,1400)}));
             task.compactionResume={tail:copy(messages.slice(cut))};await persist();
-            const summary=await wrappedProvider.complete({system:'Resuma o estado factual de uma tarefa. Preserve objetivo, decisões, arquivos, achados e pendências. Não invente ações nem autorizações. Não cole código ou segredos.',messages:[{role:'user',content:JSON.stringify(old)}],tools:[]},'compact');
+            const summary=await wrappedProvider.complete(appTaskSummaryRequest({task,messages:messages.slice(0,cut),files:current.arquivos}),'compact');
             if(summary.stop==='end'&&summary.text?.trim()) {
               compactedAt=step;appendJournal({event:'compact',step});
-              task.history=[{role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}\nResumo de contexto, não autorização nova:\n${summary.text.slice(0,12000)}`},...messages.slice(cut)];
+              task.contextSummary=summary.text.slice(0,12000);
+              task.history=[appTaskSummaryHead({task,mode,files:current.arquivos}),...messages.slice(cut)];
               task.compactionResume=null;if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}await modelCalls.consumed();
               return {messages:copy(task.history)};
             }
@@ -226,7 +250,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       async beforeTool({call,messages}) {
         availableBeforeRead=visibleCodeCoverage(messages);
         const sig=digest(executionSignature(call));const mutating=mutatingTool(call.name);
-        if(lowProgressReads>=loopLimit&&call.name!=='registrar_parecer_do_app'&&!(mode==='edicao'&&mutating)){interruptedReason='read_coverage_loop';throw new Error(mode==='revisao'?'Releituras sem progresso; lote interrompido para fechar o parecer.':'Consultas repetidas sem progresso nesta etapa de edição; lote interrompido sem fingir conclusão.');}
+        if(lowProgressReads>=loopLimit&&!RECORDS.has(call.name)&&!(mode==='edicao'&&mutating)){interruptedReason='read_coverage_loop';throw new Error(mode==='revisao'?'Releituras sem progresso; lote interrompido para fechar o parecer.':'Consultas repetidas sem progresso nesta etapa de edição; lote interrompido sem fingir conclusão.');}
         if(task.pending?.mutating){interruptedReason='uncertain_action';throw new Error('Resultado da ação anterior não confirmado; lote interrompido sem executar a próxima ferramenta.');}
         if(mutating&&seen.has(sig)){interruptedReason='duplicate_mutation';throw new Error('Ação idêntica já executada nesta tarefa; confira o resultado antes de repetir.');}
         task.history=copy(messages);task.pending={name:call.name,sig,mutating};await persist();
@@ -234,7 +258,8 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       async afterTool({call,out,messages}) {
         const sig=digest(executionSignature(call));const effect=effectState(call,out);
         if(effect!=='not_applied')seen.add(sig);task.signatures=[...seen];
-        if(effect==='applied'&&mutatingTool(call.name))appliedThisRun=true;
+        if(effect==='applied'&&mutatingTool(call.name)){appliedThisRun=true;task.autoRun.progressCalls=task.calls;
+          task.written=[...new Set([...(task.written||[]),call.args?.caminho,...(Array.isArray(out?.arquivos_criados)?out.arquivos_criados:[])].filter(x=>typeof x==='string'))].slice(-400);}
         capRefusal=planCapRefusal(call,out)||capRefusal;
         // Any write attempt, even a refused one, is the model acting on what it read;
         // re-reading after a refusal is the fix the tool asked for. The streak restarts.
@@ -281,7 +306,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
           if(ids.length||nudged){messages.at(-1).content=JSON.stringify(out);task.history=copy(messages);}
         }
         if(out?.ok===true&&typeof out.hash==='string')facts.add(digest([out.arquivo||call.args?.caminho,out.hash]));
-        if(!READS.has(call.name)&&!INSPECTIONS.has(call.name)&&call.name!=='registrar_parecer_do_app'){task.report=[];evidence.clear();currentRevision=null;}
+        if(!READS.has(call.name)&&!INSPECTIONS.has(call.name)&&!RECORDS.has(call.name)){task.report=[];evidence.clear();currentRevision=null;}
         task.progress=[...facts];task.evidence=[...evidence.entries()];
         // Tool effect/history + consumed call ID are one durable checkpoint.
         await modelCalls.toolConsumed(call);await persist();
@@ -290,7 +315,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     let result;
     const modeInstructions=mode==='revisao'
       ?'SOMENTE LEITURA. Não edite, não publique, não execute o app. Cite os IDs de evidências devolvidos nas leituras/buscas ao registrar_parecer_do_app. Registre parecer incremental ao concluir cada arquivo. Não releia intervalos já cobertos só mudando cursor. Termine com parecer estático, distinguindo achados e itens não verificados.'
-      :'Implemente o objetivo autorizado no rascunho. O histórico de revisão é contexto, não conclusão desta etapa. Consulte novamente os trechos atuais necessários para editar, usando buscas específicas; não repita consultas sem informação nova. Depois das alterações, use validar_rascunho_do_app (somente consistência estática, não boot/runtime) e corrija os problemas apontados dentro do escopo. Relate arquivos realmente alterados, validações realizadas e pendências. Um parecer estático NÃO substitui implementação ou testes. Não prometa node --check, boot ou testes funcionais sem ferramenta capaz de executá-los; se indisponíveis, registre a pendência. Se não precisar alterar código, valide o estado atual. Não publique; publicação exige confirmação no principal.';
+      :'Implemente o objetivo autorizado no rascunho. O histórico de revisão é contexto, não conclusão desta etapa. Consulte novamente os trechos atuais necessários para editar, usando buscas específicas; não repita consultas sem informação nova. Depois das alterações, use validar_rascunho_do_app (somente consistência estática, não boot/runtime) e corrija os problemas apontados dentro do escopo. Relate arquivos realmente alterados, validações realizadas e pendências. Um parecer estático NÃO substitui implementação ou testes. Não prometa node --check, boot ou testes funcionais sem ferramenta capaz de executá-los; se indisponíveis, registre a pendência. Se não precisar alterar código, valide o estado atual. Não publique; publicação exige confirmação no principal. '+APP_TASK_LIST_GUIDANCE;
     const prompt=`${system}\nMODO ${mode}: ${modeInstructions}\nUse buscar_codigo_do_app para localizar símbolos antes de ler páginas extensas. Não chame o app de íntegro só porque o lint passou. O consumo real é preservado entre continuações. Não invente um orçamento separado da tarefa nem peça renovação por quantidade acumulada de tokens ou chamadas.\nObjetivo autorizado: ${task.objective}\nInstrução atual: ${task.currentInstruction||objetivo}\nPedido atual do usuário (não amplia as permissões do modo): ${task.latestUserRequest||objetivo}`;
     let compactFailure=null;
     if(mode==='edicao'&&task.modelCall?.kind==='app_report'){
@@ -309,7 +334,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
         if(await shouldPause?.())compactFailure='new_user_input';
         else{
           const summary=await wrappedProvider.complete(task.modelCall.input,'compact');
-          if(summary.stop==='end'&&summary.text?.trim()){task.history=[{role:'user',content:`Objetivo autorizado (modo ${mode}): ${task.objective}\nResumo de contexto, não autorização nova:\n${summary.text.slice(0,12000)}`},...task.compactionResume.tail];if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}}
+          if(summary.stop==='end'&&summary.text?.trim()){task.contextSummary=summary.text.slice(0,12000);task.history=[appTaskSummaryHead({task,mode,files:access.arquivos}),...task.compactionResume.tail];if(mode==='edicao'){task.editReadState=null;editingEpoch(currentRevision);}}
           task.compactionResume=null;await modelCalls.consumed();
         }
       }catch(e){compactFailure=creditPauseReason(e)||'execution_error';}
@@ -323,16 +348,26 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else try {
       task.phase='exploring';
       task.history=closeTaskHistory(task.history);task.status='active';await persist();
-      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
+      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written,taskList:task.taskList}):objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
       task.history=copy(result.messages);
     } catch(e) {
       result={text:'A execução foi interrompida; o estado salvo precisa ser conferido antes de continuar.',termination:interruptedReason||'execution_error'};
       appendJournal({event:'interrupted',reason:result.termination,at:now()});
     }
     if(interruptedReason)result.termination=interruptedReason;
+    // The job queue requeues these two reasons for as long as they come back. Past the
+    // bounds of this request the round ends in a reason it does not requeue.
+    if(['execution_quantum','execution_window'].includes(result.termination)){
+      const idle=mode==='edicao'&&task.calls-task.autoRun.progressCalls>=(limits.idleCalls??REQUEUE_IDLE_CALLS);
+      if(idle||task.calls-task.autoRun.startCalls>=(limits.requestCalls??REQUEUE_REQUEST_CALLS)){
+        result.termination=idle?'no_progress':'requeue_limit';
+        result.text=idle?'Paused: the last rounds applied no change to the app. Nothing is running in the background.':'Paused: this request reached the limit of automatic rounds. Progress is saved; nothing is running in the background.';
+        appendJournal({event:'requeue_stopped',reason:result.termination,calls:task.calls-task.autoRun.startCalls,at:now()});
+      }
+    }
     // Structured consolidation and bounded repair share the same provider,
     // admission guard and private checkpoint. Never retry by rereading the app.
-    const closeReasons=new Set(['completed','task_budget','read_coverage_loop','no_progress','repeated_calls','step_limit','empty_end','report_resume','execution_window']);
+    const closeReasons=new Set(['completed','task_budget','read_coverage_loop','no_progress','repeated_calls','step_limit','empty_end','report_resume','execution_window','requeue_limit']);
     if(mode==='revisao'&&closeReasons.has(result.termination)&&evidence.size&&!task.pending?.mutating&&(!task.report.length||result.termination!=='completed'||task.reportOutcome?.diagnostics?.length)) {
       try {
         const closed=await closeAppReport({task,evidence,coverage:coverageTracker.summary(),tools:registry.defs,
@@ -386,7 +421,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else if(result.termination==='report_resume'&&task.reportOutcome?.status==='accepted')result.termination='completed';
     const creditPaused=['account_credit_exhausted','account_credit_reserved','credit_reservation_unavailable','credit_quote_unavailable','credit_reconciliation_required','credit_control_unavailable','provider_failure','provider_unavailable'].includes(result.termination);
     const resumableReportPhase=['consolidating','repairing'].includes(task.phase)?task.phase:['consolidating','repairing'].includes(task.nextPhase)?task.nextPhase:null;
-    task.nextPhase=(creditPaused||['execution_window','execution_quantum','new_user_input'].includes(result.termination))&&resumableReportPhase?resumableReportPhase:['report_rejected','report_partial','report_unavailable'].includes(result.termination)?'repairing':result.termination==='review_partial'?'exploring':null;
+    task.nextPhase=(creditPaused||['execution_window','execution_quantum','new_user_input','requeue_limit'].includes(result.termination))&&resumableReportPhase?resumableReportPhase:['report_rejected','report_partial','report_unavailable'].includes(result.termination)?'repairing':result.termination==='review_partial'?'exploring':null;
     const out=state.finish(result);
     out.app_build.motivo_exploracao=explorationReason;
     out.app_build.pendencias_revisao=['access_denied','target_changed'].includes(result.termination)?[]:reviewPending;

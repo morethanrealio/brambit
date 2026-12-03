@@ -507,7 +507,7 @@ export function makeConstruirAppTool({ buildAppContext, sessionKey, executionId,
           // Pin every hosting operation to this task target, including collaborators.
           const scoped=new tools.constructor();
           for(const t of tools.map.values())scoped.add({...t,
-            run:args=>t.run({...args,nome_do_sistema:nomeAlvo,dono}),
+            run:(args,ctx)=>t.run({...args,nome_do_sistema:nomeAlvo,dono},ctx),
             ...(t.repeatRevision?{repeatRevision:args=>t.repeatRevision({...args,nome_do_sistema:nomeAlvo,dono})}:{})});
           return await runAppTask({store:taskStore,executionId,scope:JSON.stringify([sessionKey,nomeAlvo,dono||'']),objetivo,mode:modo,reviewFiles:arquivos_revisao,userRequest,
             tools:scoped,provider,system:comIdioma(APP_SUBAGENT_SYSTEM(),language),onUsage,onEvent,shouldPause});
