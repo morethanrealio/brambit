@@ -194,7 +194,7 @@ test('operational window and execution quantum requeue internally rather than as
  }
 });
 // The queue and the real runner together: a model that never finishes and never repeats a call.
-test('advanced stops requeueing a request that never finishes; a resume starts a new count',{todo:'no bound on automatic rounds yet'},async()=>{
+test('advanced stops requeueing a request that never finishes; a resume starts a new count',async()=>{
  const store=memory(),tasks=memory();let n=0,deliveries=0;const tools=new ToolRegistry().add({name:'ler_arquivo',run:async()=>'read'});
  const provider={complete:async()=>({stop:'tool',toolCalls:[{id:'c'+ ++n,name:'ler_arquivo',args:{path:'file'+n}}],usage:{in:2,out:1}})};
  const jobs=createCodingJobs({store,deliver:async()=>{deliveries++;},execute:job=>runCodingTask({store:tasks,scope:'advanced',executionId:codingExecutionId(job),

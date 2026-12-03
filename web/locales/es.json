@@ -2775,6 +2775,7 @@
       "new_input": "Progreso guardado para tener en cuenta tu nueva instrucción.",
       "quantum": "Progreso guardado; voy a liberar el ejecutor para otras tareas y reanudar automáticamente.",
       "window": "Progreso guardado; la ejecución espera ser reanudada.",
+      "requeue_limit": "En pausa: esta solicitud llegó al límite de rondas automáticas. No hay nada ejecutándose en segundo plano.",
       "unconfirmed_effect": "El comando terminó sin confirmación suficiente de su efecto. Conservé el estado y no lo repetí ni ejecuté otra acción.",
       "finished_without_text": "La ejecución terminó sin una confirmación escrita de que se completó."
     },

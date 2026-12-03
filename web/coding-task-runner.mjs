@@ -10,6 +10,8 @@ import {LEGACY_TEXT_LANGUAGE} from './locale.mjs';
 // commands are effectful even when their name happens to contain "read".
 const READS=new Set(['ler_arquivo','listar_arquivos','buscar_codigo','buscar_no_codigo','rodar_leitura','ler_resultado_de_programacao','recuperar_contexto_de_codigo']);
 const copy=x=>JSON.parse(JSON.stringify(x));
+// Model calls one request may spend across the rounds the job queue runs by itself.
+const REQUEUE_REQUEST_CALLS=480;
 function parsedResult(out){
   if(out&&typeof out==='object')return out;
   if(typeof out==='string')try{return JSON.parse(out);}catch{return null;}
@@ -28,7 +30,7 @@ function observedEffect(out,mutating){
   return 'unknown';
 }
 export async function runCodingTask({store,scope,executionId,target,objetivo,tools,provider,system,language=LEGACY_TEXT_LANGUAGE,
-  authorize,onUsage,onEvent=()=>{},shouldPause,now=()=>Date.now(),windowMs=15*60_000,quantumSteps=40,compactChars=96_000}) {
+  authorize,onUsage,onEvent=()=>{},shouldPause,now=()=>Date.now(),windowMs=15*60_000,quantumSteps=40,compactChars=96_000,requestCalls=REQUEUE_REQUEST_CALLS}) {
   if(!scope||!target||!String(objetivo||'').trim()||typeof authorize!=='function')throw Error('Invalid coding task identity');
   if(!await authorize())return {ok:false,coding_task:{state:'paused',reason:'access_denied'},text:productI18n().t('coding.run.access_denied',language)};
   return store.withTask(scope,async({record,save})=>{
@@ -39,6 +41,8 @@ export async function runCodingTask({store,scope,executionId,target,objetivo,too
     if(!task||(['completed','cancelled'].includes(task.status)&&!task.pending&&!task.modelCall))
       task={version:1,id:randomUUID(),target,objective:String(objetivo),status:'active',history:[],pending:null,modelCall:null,calls:0,tokens:0,events:[]};
     task.executionOwner=executionId||null;
+    // The queue runs every automatic round of a request under one execution id; a resume gets a new one.
+    if(!executionId||task.autoRun?.executionId!==executionId)task.autoRun={executionId:executionId||null,startCalls:task.calls};
     const persist=()=>save(task),start=now();
     const context=createCodingContext({store,scope,task,persist,currentAccess:async()=>({ok:await authorize(),historicalOnly:true})});
     const calls=createAppModelCalls({task,persist,provider,onUsage,now});
@@ -108,6 +112,10 @@ export async function runCodingTask({store,scope,executionId,target,objetivo,too
       result=await runAgent({provider:wrapped,tools:registry,system,
         history:task.history,userInput:String(objetivo),maxSteps:Infinity,salvage:false,control,onEvent});
     }catch(e){const reason=creditPauseReason(e);result={termination:reason||'execution_error',text:reason?creditStopMessage(reason,language):productI18n().t('coding.stop.interrupted',language)};}
+    // The job queue requeues these two reasons for as long as they come back. Past the
+    // bound of this request the round ends in a reason it does not requeue.
+    if(['execution_quantum','execution_window'].includes(result.termination)&&task.calls-task.autoRun.startCalls>=requestCalls)
+      result={...result,termination:'requeue_limit',text:productI18n().t('coding.run.requeue_limit',language)};
     task.history=closeTaskHistory(result.messages||task.history);
     task.status=result.termination==='completed'?'completed':'paused';
     task.lastResult={ok:task.status==='completed',coding_task:{id:task.id,target,state:task.status,reason:result.termination,calls:task.calls,tokens:task.tokens,

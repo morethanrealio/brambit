@@ -183,6 +183,12 @@ from going on forever:
   `web/app-task-list.mjs`), saved in the task record and given back at the head
   of a summary and when a task resumes. It is a plan, never evidence.
 
+`codar` in advanced mode (`web/coding-task-runner.mjs`) runs in the same rounds,
+requeued the same way. One request is bounded in model calls there too
+(`REQUEUE_REQUEST_CALLS`, ending in `requeue_limit`), and the count starts again
+when the person resumes. It has no idle bound: a task that only reads is a
+legitimate one.
+
 ## Checks CI runs on every pull request
 
 - `web/server.mjs` and `web/db.mjs` may only shrink

@@ -2775,6 +2775,7 @@
       "new_input": "Progresso salvo para considerar sua nova instrução.",
       "quantum": "Progresso salvo; vou liberar o executor para outras tarefas e retomar automaticamente.",
       "window": "Progresso salvo; execução aguardando retomada operacional.",
+      "requeue_limit": "Pausei: este pedido chegou ao limite de rodadas automáticas. Nada está rodando em segundo plano.",
       "unconfirmed_effect": "O comando terminou sem confirmação suficiente do efeito. Preservei o estado e não repeti nem executei outra ação.",
       "finished_without_text": "A execução terminou sem confirmação textual de conclusão."
     },
