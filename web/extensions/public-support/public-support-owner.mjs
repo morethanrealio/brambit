@@ -56,6 +56,9 @@ const numberFilter = (url) => {
   const n = url.searchParams.get('number');
   return n === 'own' ? null : /^\d{5,30}$/.test(n ?? '') ? n : undefined;
 };
+// ?days= or ?from=&to= (metricRange) → the period store.contatosDoDono takes, null without
+// one, false when it is not a period the server takes.
+const periodFilter = (url) => (['days', 'from', 'to'].some((k) => url.searchParams.has(k)) ? metricRange(url.searchParams, todayIn()) ?? false : null);
 const profilesCsv = (contatos) => {
   const labels = [...new Set(contatos.flatMap((c) => c.profile.map((f) => f.label)))];
   const head = ['contact', 'name', 'channel', 'first_contact', 'last_message', 'messages', 'conversations', ...labels];
@@ -179,11 +182,11 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
   };
   // The assistant's contacts from the newest (or from before `antes`), page by page,
   // with their profiles: those `keep` takes, up to `max`, out of at most PROFILE_SCAN_MAX.
-  // waNumber: see store.contatosDoDono.
-  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity, waNumber } = {}) => {
+  // period, waNumber: see store.contatosDoDono.
+  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity, period = null, waNumber } = {}) => {
     const out = [];
     for (let seen = 0, cursor = antes; out.length < max && seen < PROFILE_SCAN_MAX;) {
-      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor, waNumber });
+      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor, period, waNumber });
       for (const c of await withProfiles(acc, language, page)) if (keep(c) && out.length < max) out.push(c);
       if (page.length < CONTATOS_POR_PAGINA) break;
       seen += page.length; cursor = new Date(page.at(-1).ultimaEm).toISOString();
@@ -284,12 +287,11 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     const antes = url.searchParams.get('antes');
     const quando = antes && !Number.isNaN(Date.parse(antes)) ? new Date(antes).toISOString() : null;
     const language = pageLanguage(url), keep = profileFilter(url), waNumber = numberFilter(url);
-    const hasPeriod = ['days', 'from', 'to'].some((k) => url.searchParams.has(k));
-    const period = hasPeriod ? metricRange(url.searchParams, todayIn()) : null;
-    if (hasPeriod && !period) return badPeriod(res);
+    const period = periodFilter(url);
+    if (period === false) return badPeriod(res);
     const { segment } = await segmentOf(acc, url, language);
     // With a profile filter, a page is the next contacts it keeps.
-    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA, waNumber })
+    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA, period, waNumber })
       : await withProfiles(acc, language, await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: quando, limite: Number(url.searchParams.get('limit')) || undefined, period, segment, waNumber }));
     // Who wrote to an extra number carries the name people here gave it.
     const labels = contatos.some((c) => c.waNumber) ? new Map((await numbers(acc.agentId)).map((n) => [n.phoneId, n.label])) : null;
@@ -317,15 +319,16 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
       ...(extra.length ? { numbers: extra } : {}) });
   });
 
-  // The contacts' profiles as a spreadsheet (only those the filter keeps, when there is one):
-  // personal data, so only for who can edit, and it goes in the access log.
+  // The contacts' profiles as a spreadsheet (only those the filters keep, when there are any,
+  // the period among them): personal data, so only for who can edit, and it goes in the access log.
   rota('GET', PROFILES_CSV_PATH, async ({ res, url, user }) => {
     const acc = await agentAccess(user, url.searchParams.get('agent'));
     if (!acc || !(await moduleOn(acc, 'conversations'))) return naoAchei(res);
     if (!canEdit(acc.role)) return forbidden(res);
-    const keep = profileFilter(url), waNumber = numberFilter(url);
-    const contatos = await scanProfiles(acc, pageLanguage(url), { ...(keep ? { keep } : {}), waNumber });
-    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep || waNumber !== undefined });
+    const keep = profileFilter(url), waNumber = numberFilter(url), period = periodFilter(url);
+    if (period === false) return badPeriod(res);
+    const contatos = await scanProfiles(acc, pageLanguage(url), { ...(keep ? { keep } : {}), period, waNumber });
+    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep || !!period || waNumber !== undefined });
     res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="profiles-${acc.agentId}.csv"` });
     return res.end('\ufeff' + profilesCsv(contatos));
   });

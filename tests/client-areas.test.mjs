@@ -387,6 +387,41 @@ test('profile filter and spreadsheet: a field\'s value, or one item of a list, p
   assert.ok([PROFILES_PATH, PROFILES_CSV_PATH].every((p) => panelScope(areas).api('GET', p)), 'a panel account reaches both');
 });
 
+test('date filter: the list, its next page, the profile filter and the spreadsheet keep only who had messages in the period', async (t) => {
+  const s = await setup(t, { ganchos: { async contactProfiles(q) { return Object.fromEntries(q.contacts.map((c) => [c.id, [{ label: 'Skin', value: c.notes.skin }]])); } } });
+  const { ask, store, db, adminA, agA } = s;
+  const { contactA } = await twoClients(s);
+  const second = await s.contact(agA, '5511000000003');
+  const age = async (id, days) => {
+    await db.query(`UPDATE mtr_harness.public_messages SET criado_em = now() - $2 * interval '1 day' WHERE contact_id = $1`, [id, days]);
+    await db.query(`UPDATE mtr_harness.public_contacts SET ultima_em = now() - $2 * interval '1 day' WHERE id = $1`, [id, days]);
+  };
+  await age(contactA, 40); await age(second, 38);
+  // The first one wrote again today, and a third only today.
+  assert.equal(await s.contact(agA, '5511000000001'), contactA);
+  const third = await s.contact(agA, '5511000000004');
+  await store.lembrar(contactA, 'skin', 'oily'); await store.lembrar(third, 'skin', 'oily');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+  const day = (n) => new Date(Date.parse(today) - n * 86400000).toISOString().slice(0, 10);
+  const then = `&from=${day(45)}&to=${day(35)}`;
+  const list = async (q) => (await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}${q}`)).body.contatos;
+  const ids = async (q) => (await list(q)).map((c) => c.id);
+
+  assert.deepEqual(await ids(''), [third, contactA, second]);
+  const [first] = await list(then);
+  assert.deepEqual(await ids(then), [second, contactA], 'by the last message in the period');
+  // The next page starts from the period's last message, not from today's.
+  assert.deepEqual(await ids(`${then}&antes=${encodeURIComponent(new Date(first.ultimaEm).toISOString())}`), [contactA]);
+  assert.deepEqual(await ids(`${then}&field=Skin&value=oily`), [contactA], 'with the profile filter');
+  assert.deepEqual(await ids(`&from=${day(1)}&to=${today}&field=Skin&value=oily`), [third, contactA]);
+  assert.equal((await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}&field=Skin&value=oily&from=${day(400)}&to=${today}`)).status, 400);
+
+  const csv = await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}${then}`);
+  assert.deepEqual(csv.body.replace(/^\ufeff/, '').trim().split('\r\n').map((l) => l.split('","').at(0)), ['"contact', '"5511000000003', '"5511000000001']);
+  assert.deepEqual((await db.query(`SELECT detail FROM mtr_harness.public_support_activity WHERE action = 'profiles_exported'`)).rows, [{ detail: { rows: 2, filtered: true } }]);
+  assert.equal((await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&from=${day(1)}`)).status, 400);
+});
+
 test('number filter: with extra WhatsApp numbers, the list keeps only who wrote to one of them and names it on the row', async (t) => {
   const STORE = '700000000000001', GONE = '700000000000002';
   const s = await setup(t, { numbers: async () => [{ phoneId: STORE, label: 'Store 1' }],

@@ -45,6 +45,7 @@
   .row{display:flex;gap:14px;flex-wrap:wrap;}
   .row>div{flex:1;min-width:160px;}
   .check{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:15px;color:var(--txt);}
+  .wa-options{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:var(--radius-md);padding:4px 12px 8px;margin-top:6px;}
   .btn{border:0;border-radius:var(--radius-sm);padding:9px 15px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;}
   .btn.primary{background:var(--accent);color:var(--on-accent);}
   .btn.primary:hover{background:var(--accent2);}
@@ -82,6 +83,7 @@
   .pfilter{margin-bottom:12px;}
   .pfilter .inline{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
   .pfilter select{flex:1;min-width:140px;width:auto;}
+  .pfilter input[type=date]{width:auto;}
   .ficha{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;font-size:14px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);}
   .ficha .k{color:var(--mut);}
   .tag{display:inline-block;font-size:11.5px;border-radius:6px;padding:0 6px;margin-left:6px;background:var(--line2);color:var(--mut);}
@@ -363,6 +365,15 @@
         </div>
         <label id="pfNamedBox" class="hidden"><input type="checkbox" id="pfNamed"> <span data-i18n="public_service_page.profile_named_only">Only identified contacts</span></label>
       </div>
+      <div class="pfilter">
+        <label for="dfFrom" data-i18n="public_service_page.date_filter">Filter by date</label>
+        <div class="inline">
+          <input type="date" id="dfFrom" data-i18n-aria-label="public_service_page.date_filter_from" aria-label="First day"/>
+          <input type="date" id="dfTo" data-i18n-aria-label="public_service_page.date_filter_to" aria-label="Last day"/>
+          <button class="btn ghost hidden" id="dfClear" data-i18n="public_service_page.date_filter_clear">Clear dates</button>
+        </div>
+        <div id="dfMsg" class="msg hidden"></div>
+      </div>
       <div id="contatos" class="contatos"></div>
       <div class="acoes"><button class="btn ghost hidden" id="maisContatos" data-i18n="public_service_page.load_more">Load more</button></div>
     </div>
@@ -456,7 +467,7 @@
     if (corpo) { op.method = 'POST'; op.headers = { 'content-type':'application/json' }; op.body = JSON.stringify(corpo); }
     return fetch(caminho, op).then(function(r){
       if (r.status === 401) { location.href = '/login?mode=sign-in'; throw new Error(NO_SESSION); }
-      return r.json().catch(function(){ return {}; }).then(function(j){ if (!r.ok) throw Object.assign(new Error(j.error || t('error_generic')), { code: j.error }); return j; });
+      return r.json().catch(function(){ return {}; }).then(function(j){ if (!r.ok) throw Object.assign(new Error(j.error || t('error_generic')), { code: j.error, body: j }); return j; });
     });
   }
   function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -1017,7 +1028,7 @@
   }
   function updateProfilesCsv(){
     $('profilesCsv').href = '/api/public-support/profiles.csv?agent=' + encodeURIComponent(agenteAtual.agentId)
-      + '&lang=' + encodeURIComponent(document.documentElement.lang) + profileQuery();
+      + '&lang=' + encodeURIComponent(document.documentElement.lang) + profileQuery() + dateQuery();
   }
   function loadProfileFields(){
     var id = agenteAtual.agentId;
@@ -1055,15 +1066,47 @@
   $('pfNamed').addEventListener('change', reloadContacts);
   $('pfNumber').addEventListener('change', reloadContacts);
 
+  // The date filter: only who had messages between two days, both included; the list and
+  // the spreadsheet follow it. One day picked alone counts as both ends.
+  function dateQuery(){
+    var from = $('dfFrom').value, to = $('dfTo').value;
+    return DAY_RE.test(from) && DAY_RE.test(to) && from <= to ? '&from=' + from + '&to=' + to : '';
+  }
+  function showDateFilter(note){
+    var today = localDay(new Date());
+    $('dfFrom').max = $('dfTo').value || today; $('dfTo').max = today; $('dfTo').min = $('dfFrom').value;
+    $('dfClear').classList.toggle('hidden', !$('dfFrom').value && !$('dfTo').value);
+    $('dfMsg').textContent = note || ''; $('dfMsg').classList.toggle('hidden', !note);
+  }
+  ['dfFrom', 'dfTo'].forEach(function(f){
+    $(f).addEventListener('change', function(){
+      var other = $(f === 'dfFrom' ? 'dfTo' : 'dfFrom');
+      if (!this.value) other.value = '';
+      else if (!other.value || $('dfFrom').value > $('dfTo').value) other.value = this.value;
+      showDateFilter(); reloadContacts();
+    });
+  });
+  $('dfClear').addEventListener('click', function(){ $('dfFrom').value = ''; $('dfTo').value = ''; showDateFilter(); reloadContacts(); });
+  // A period longer than the server takes keeps its last days, and the page says so.
+  function shortenDates(maxDays){
+    var from = new Date($('dfTo').value + 'T12:00:00'); from.setDate(from.getDate() - (maxDays - 1));
+    $('dfFrom').value = localDay(from);
+    showDateFilter(t('date_filter_max', { days: maxDays })); reloadContacts();
+  }
+
   function carregarContatos(){
     var antes = contatos.length ? contatos[contatos.length - 1].ultimaEm : null;
-    var q = '/api/publico/contatos?agente=' + encodeURIComponent(agenteAtual.agentId) + '&lang=' + encodeURIComponent(document.documentElement.lang) + profileQuery() + (antes ? '&antes=' + encodeURIComponent(antes) : '');
+    var filters = profileQuery() + dateQuery(), shortened = !$('dfMsg').classList.contains('hidden');
+    var q = '/api/publico/contatos?agente=' + encodeURIComponent(agenteAtual.agentId) + '&lang=' + encodeURIComponent(document.documentElement.lang) + filters + (antes ? '&antes=' + encodeURIComponent(antes) : '');
     return pedir(q).then(function(j){
       var novos = j.contatos || []; contatos = contatos.concat(novos);
       novos.forEach(desenharContato);
       $('maisContatos').classList.toggle('hidden', novos.length < 100);
-      if (!contatos.length) $('contatos').appendChild(el('div', 'vazio', t(profileQuery() ? 'profile_filter_none' : 'no_contacts')));
-    }).catch(function(e){ $('contatos').appendChild(el('div', 'msg err', e.message)); });
+      if (!contatos.length) $('contatos').appendChild(el('div', 'vazio', t(filters ? 'profile_filter_none' : 'no_contacts')));
+    }).catch(function(e){
+      if (e.code === 'bad_days' && e.body.maxDays && dateQuery() && !shortened) return shortenDates(e.body.maxDays);
+      $('contatos').appendChild(el('div', 'msg err', e.message));
+    });
   }
   $('maisContatos').addEventListener('click', carregarContatos);
   function desenharContato(c){

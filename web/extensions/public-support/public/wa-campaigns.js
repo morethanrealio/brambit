@@ -12,8 +12,10 @@
   var ERRORS = ['name_invalid', 'language_invalid', 'category_invalid', 'body_invalid', 'variables_invalid', 'examples_invalid', 'footer_invalid', 'button_invalid',
     'name_taken', 'too_many', 'account_missing'];
   var BODY_MAX = 1024, POLL_MS = 30000;
-  var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
+  var LIST_ERRORS = ['name_invalid', 'file_invalid', 'source_invalid', 'filter_invalid', 'list_empty', 'too_many_numbers', 'too_many', 'name_taken', 'source_failed', 'too_large'];
   var UPLOAD = 'upload';
+  // A filter with more options than this shows a search over them.
+  var OPTIONS_SEARCH_FROM = 12;
   var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state',
     'number_invalid', 'number_account'];
   var CAMPAIGN_STATUSES = ['running', 'paused', 'done', 'cancelled'];
@@ -51,6 +53,8 @@
     values.forEach(function (v) { var o = el('option', null, labelOf ? labelOf(v) : v); o.value = v; s.appendChild(o); });
     return s;
   }
+  // A text as the search compares it: no accents, no capitals.
+  function fold(s) { return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
   function input(max) {
     var i = el('input'); i.type = 'text'; if (max) i.maxLength = max;
     return i;
@@ -294,9 +298,58 @@
       }));
       formBox.appendChild(row);
       var pick = el('div'); formBox.appendChild(pick);
-      var file = null, boxes = [];
+      var file = null, boxes = [], filters = [];
+      var check = function (parent, g) {
+        var l = el('label', 'check'), c = el('input');
+        c.type = 'checkbox'; c.value = g.id;
+        l.appendChild(c);
+        l.appendChild(document.createTextNode(g.count == null ? g.label : t('wa_list_segment_count', { label: g.label, count: count(g.count) })));
+        parent.appendChild(l);
+        return c;
+      };
+      // One of the source's filters on the form → how to read what was filled in:
+      // undefined when left empty, null when it is not a value the filter takes.
+      var drawFilter = function (f) {
+        if (f.kind === 'options') {
+          pick.appendChild(el('label', null, f.label));
+          var many = el('div', 'wa-options'), marks = f.options.map(function (o) { return check(many, o); });
+          // A long one gets a search: it hides what does not have every word typed, never
+          // what is ticked.
+          if (f.options.length > OPTIONS_SEARCH_FROM) {
+            var find = input(60), names = f.options.map(function (o) { return fold(o.label); });
+            find.placeholder = t('wa_list_filter_search');
+            find.setAttribute('aria-label', t('wa_list_filter_search_in', { filter: f.label }));
+            find.addEventListener('input', function () {
+              var words = fold(find.value).split(/\s+/).filter(Boolean);
+              marks.forEach(function (c, i) { c.parentNode.classList.toggle('hidden', !c.checked && words.some(function (w) { return names[i].indexOf(w) < 0; })); });
+            });
+            pick.appendChild(find);
+          }
+          pick.appendChild(many);
+          return function () { var ids = marks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); return ids.length ? ids : undefined; };
+        }
+        if (f.kind === 'number') {
+          var n = el('input'); n.type = 'number'; n.min = f.min; n.max = f.max; n.step = 1; n.inputMode = 'numeric';
+          field(pick, f.label, n);
+          return function () {
+            if (!n.value.trim()) return n.validity && n.validity.badInput ? null : undefined;
+            var v = Number(n.value);
+            return Math.floor(v) === v && v >= f.min && v <= f.max ? v : null;
+          };
+        }
+        pick.appendChild(el('label', null, f.label));
+        var days = el('div', 'row'), from = el('input'), to = el('input');
+        from.type = 'date'; to.type = 'date';
+        from.setAttribute('aria-label', t('wa_list_filter_from', { filter: f.label })); to.setAttribute('aria-label', t('wa_list_filter_to', { filter: f.label }));
+        [from, to].forEach(function (d) { var c = el('div'); c.appendChild(d); days.appendChild(c); });
+        pick.appendChild(days);
+        return function () {
+          if (!from.value && !to.value) return undefined;
+          return from.value && to.value && from.value <= to.value ? { from: from.value, to: to.value } : null;
+        };
+      };
       var drawSource = function () {
-        pick.textContent = ''; file = null; boxes = [];
+        pick.textContent = ''; file = null; boxes = []; filters = [];
         var s = state.sources.filter(function (x) { return x.id === source.value; })[0];
         if (!s) {
           file = el('input'); file.type = 'file'; file.accept = '.csv,.txt,text/csv,text/plain';
@@ -305,13 +358,10 @@
           return;
         }
         pick.appendChild(el('label', null, t('wa_list_field_segments')));
-        s.segments.forEach(function (g) {
-          var l = el('label', 'check'), c = el('input');
-          c.type = 'checkbox'; c.value = g.id;
-          l.appendChild(c);
-          l.appendChild(document.createTextNode(g.count == null ? g.label : t('wa_list_segment_count', { label: g.label, count: count(g.count) })));
-          pick.appendChild(l); boxes.push(c);
-        });
+        s.segments.forEach(function (g) { boxes.push(check(pick, g)); });
+        if (!(s.filters || []).length) return;
+        pick.appendChild(el('p', 'nota', t('wa_list_filters_help')));
+        filters = s.filters.map(function (f) { return { id: f.id, read: drawFilter(f) }; });
       };
       source.addEventListener('change', drawSource);
       var acts = el('div', 'acoes'), msg = el('div', 'msg');
@@ -319,6 +369,10 @@
       var send = button('btn primary', t('wa_list_create'), function () {
         var body = { name: name.value.trim(), source: source.value };
         if (file && !(file.files && file.files[0])) return fail(t('wa_list_error_file_invalid'));
+        var chosen = {}, wrong = false;
+        filters.forEach(function (f) { var v = f.read(); if (v === null) wrong = true; else if (v !== undefined) chosen[f.id] = v; });
+        if (wrong) return fail(t('wa_list_error_filter_invalid'));
+        if (Object.keys(chosen).length) body.filters = chosen;
         send.disabled = true; msg.className = 'msg'; msg.textContent = t('wa_list_creating');
         (file ? readFile(file.files[0]).then(function (text) { body.text = text; })
           : Promise.resolve().then(function () { body.segments = boxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); }))
