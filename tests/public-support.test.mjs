@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import { PGlite } from '@electric-sql/pglite';
 
 process.env.VAULT_KEY = randomBytes(32).toString('base64');
-const { createPublicoStore, createAtendimentoPublico, comAgora, INSTALLATION_PROMPT_DEFAULT, RESPOSTA_INDISPONIVEL, RESPOSTA_PARADO, RESPOSTA_VOLTOU, RESPOSTA_APAGADO, RESPOSTA_LIMITE, LAST_MESSAGE_MAX } = await import('../web/extensions/public-support/public-support.mjs');
+const { createPublicoStore, createAtendimentoPublico, comAgora, INSTALLATION_PROMPT_DEFAULT, RESPOSTA_INDISPONIVEL, RESPOSTA_PARADO, RESPOSTA_VOLTOU, RESPOSTA_APAGADO, RESPOSTA_LIMITE, LAST_MESSAGE_MAX, readPace, PACE_PAUSE_MAX_MS } = await import('../web/extensions/public-support/public-support.mjs');
 const { registrarRotasDoDono, AGENT_TEXTS_PATH, TEMPLATE_API_PATH } = await import('../web/extensions/public-support/public-support-owner.mjs');
 const { createRotas } = await import('../web/routes.mjs');
 const { createPublicWebStore, registerPublicWebRoutes, contactFromToken } = await import('../web/extensions/public-support/public-web.mjs');
@@ -319,6 +319,35 @@ test('stop, resume and delete my data: resolved before the model', async (t) => 
   m.chamadas.length = 0;
   await fala('oi de novo');
   assert.ok(!JSON.stringify(m.chamadas).includes('Ana'));
+});
+
+test('WhatsApp pace: the channel hears the plugin\'s pace only when the turn is past its guards, and only a well-formed one', async (t) => {
+  const { store, dono, ag } = await montar(t);
+  await store.configurar(ag, dono, { ativo: true });
+  let answer = { typing: true, pause: { perCharMs: 25, minMs: 2000, maxMs: 60_000 } };
+  const asked = [], paces = [];
+  const a = atendimento(store, modelo(), { ganchos: { whatsappPace: (q) => { asked.push(q); if (answer === 'throw') throw Error('broken'); return answer; } } });
+  const fala = (mensagem, extra = { onAnswer: (p) => paces.push(p) }) => a.turno({ agentId: ag, canal: 'whatsapp', endereco: '5511000000009', mensagem, ...extra });
+  assert.match((await fala('oi')).text, /^resposta/);
+  assert.deepEqual([asked, paces], [[{ agentId: ag }], [{ typing: true, pause: { perCharMs: 25, minMs: 2000, maxMs: PACE_PAUSE_MAX_MS } }]]);
+  // A stopped contact gets silence: the channel is told nothing, so no "typing…" for it.
+  paces.length = 0;
+  assert.equal((await fala('parar')).text, RESPOSTA_PARADO);
+  assert.equal((await fala('oi?')).text, null);
+  assert.deepEqual(paces, []);
+  assert.equal((await fala('voltar')).text, RESPOSTA_VOLTOU);
+  // Nothing on, garbage or a broken hook: the turn answers and the channel keeps today's pace.
+  for (const bad of [null, {}, { typing: 'yes' }, { pause: { perCharMs: 25, minMs: 5, maxMs: 0 } }, 'x', 'throw']) {
+    answer = bad;
+    assert.match((await fala('oi')).text, /^resposta/);
+  }
+  assert.deepEqual(paces, []);
+  // A channel that does not ask (the web chat) does not reach the hook.
+  asked.length = 0; answer = { typing: true };
+  assert.match((await fala('oi', {})).text, /^resposta/);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(readPace({ typing: true }), { typing: true, pause: null });
+  assert.deepEqual(readPace({ pause: { perCharMs: -1, minMs: 9000, maxMs: 4000 } }), { typing: false, pause: { perCharMs: 0, minMs: 4000, maxMs: 4000 } });
 });
 
 test('per-contact and per-assistant hourly limits and the assistant\'s daily cap', async (t) => {

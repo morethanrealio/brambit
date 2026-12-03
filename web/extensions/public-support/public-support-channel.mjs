@@ -55,7 +55,8 @@ const agoraPorExtenso = () => new Date().toLocaleString('pt-BR', {
 // recordUsages and creditStatus from the server; ferramentas = tools port;
 // ganchos = plugin's atendimentoPublico port (script; see public-support.mjs).
 // Returns what the WhatsApp channel uses: atende() says whether support is on
-// for the number; turno({endereco,mensagem,imagens?}) → {text,saidas?,motivo?,userId,agentId}.
+// for the number; turno({endereco,mensagem,imagens?,onAnswer?}) → {text,saidas?,motivo?,userId,agentId};
+// onAnswer(pace) is called when the turn is past its guards and the plugin set a pace (whatsappPace).
 // The assistant may answer extra numbers (wa-numbers.mjs): numbers() and number(id)
 // name them for the channel, and atende(id), turno({...,numero:id}) and
 // unavailableReply(id) speak of the number the message arrived on. numbersRefreshMs:
@@ -177,8 +178,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
     waNumbers,
     whatsapp: {
       async atende(numero = null) { const id = numero ? waNumbers.agentOf(numero) : agenteDoNumero(); return !!id && (await available()) && !!(await store.agente(id))?.ativo; },
-      turno: ({ endereco, mensagem, imagens, numero = null }) => atendimento.turno({ agentId: numero ? waNumbers.agentOf(numero) : agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
-        waNumber: numero, ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
+      turno: ({ endereco, mensagem, imagens, numero = null, onAnswer = null }) => atendimento.turno({ agentId: numero ? waNumbers.agentOf(numero) : agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
+        waNumber: numero, onAnswer, ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
       // Whoever writes here is looking for the brand behind the number, not for
       // Brambit, so they never get the login message while support is off.
       unavailableReply: (numero = null) => (enabled && (numero ? waNumbers.agentOf(numero) : agenteDoNumero() || publicOnly) ? RESPOSTA_INDISPONIVEL : null),

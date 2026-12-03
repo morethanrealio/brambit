@@ -6,13 +6,15 @@
 // become a single turn, and rich plugin outputs go out as their own messages. A photo
 // goes with the turn only as the answer to the assistant's request. A message to an extra
 // number goes to public support whoever sent it, and its reply leaves through that number.
+// With a pace from the plugin, the person's message is marked as read with "typing…" only
+// when the turn says an answer is coming, and the bubbles after the first one wait.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inboxFixture,uuid} from '../test-support/wa-inbox-fixture.mjs';
 import {postgresSkipReason} from '../test-support/local-postgres.mjs';
 import {createWaInbox} from '../web/whatsapp-inbox.mjs';
 import {encryptSecret,decryptSecret} from '../web/vault.mjs';
-import {createWhatsAppHandler} from '../web/whatsapp.mjs';
+import {createWhatsAppHandler,bubblePacer} from '../web/whatsapp.mjs';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<500;i++){if(await fn())return;await wait(10);}throw Error('Expected state did not arrive');}
 Object.assign(process.env,{WA_PHONE_NUMBER_ID:'synthetic-phone',WA_TOKEN:'synthetic',WA_DEBOUNCE_MS:'50',WA_TURN_HEARTBEAT_MS:'0',CHANNEL_RESEND_MS:'0,0',WA_PUBLIC_MERGE_MS:'50',WA_PUBLIC_MERGE_MAX_MS:'2000',WA_DELIVERY_WAIT_MS:'0'});
@@ -24,7 +26,8 @@ let n=0;const msg=(from,text,extra={})=>({id:'publico-'+(++n),from,type:'text',t
 test('WhatsApp: unknown sender goes to public support only when enabled; owner and connection code keep working as before',{timeout:40000,skip:postgresSkipReason()},async t=>{
  const f=await inboxFixture();const handlers=[];t.after(async()=>{for(const h of handlers)await h.stop();await f.close();});
 
- const original=globalThis.fetch;const sent=[],routes=[];t.after(()=>{globalThis.fetch=original;});
+ // reads: the "read + typing…" calls (number, message id); times: when each message left.
+ const original=globalThis.fetch;const sent=[],routes=[],reads=[],times=[];t.after(()=>{globalThis.fetch=original;});
  globalThis.fetch=async(url,options)=>{
   assert(String(url).startsWith('https://graph.facebook.com/'),'unexpected network');
   // routes: the number each message left through and the token it was sent with.
@@ -35,6 +38,8 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   const media=String(url).match(/\/(photo-\w+)$/);
   if(media)return {ok:true,json:async()=>({url:'https://graph.facebook.com/download/'+media[1],mime_type:'image/jpeg'})};
   const body=JSON.parse(options?.body||'{}');
+  if(body.status==='read'){assert.deepEqual(body.typing_indicator,{type:'text'});reads.push([through[1],body.message_id]);}
+  if(body.type)times.push(Date.now());
   if(body.type==='text'){sent.push({to:body.to,text:body.text.body});return {ok:true,json:async()=>({messages:[{id:'out-'+sent.length}]})};}
   if(body.template?.name==='recusado')return {ok:false,status:400,json:async()=>({error:{message:'(#132000) recusado'}})};
   if(['image','interactive','template'].includes(body.type)){sent.push({to:body.to,[body.type]:body[body.type]});return {ok:true,json:async()=>({messages:[{id:'out-'+sent.length}]})};}
@@ -49,7 +54,7 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
  let ligado=true,indisponivel='indisponível';const turnos=[],dono=[];let turno=async({mensagem})=>({text:'público: '+mensagem});
  // extras: the extra numbers registered now (id → {phoneId, token}); extraOn: whether their assistant answers.
  const extras=new Map();let extraOn=true;
- const publico={atende:async number=>number?extraOn:ligado,turno:async m=>{turnos.push(m);return turno(m);},unavailableReply:number=>number?'fechado':indisponivel,
+ const publico={atende:async number=>number?extraOn:ligado,turno:async({onAnswer,...m})=>{turnos.push(m);return turno({...m,onAnswer});},unavailableReply:number=>number?'fechado':indisponivel,
   numbers:()=>[...extras.keys()],number:id=>extras.get(id)||null};
  const inbox=createWaInbox(f.pool,{seal:encryptSecret,open:decryptSecret,lookupRecipient});t.after(()=>inbox.release());
  const h=createWhatsAppHandler({inbox,db,publico,
@@ -120,6 +125,38 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
    {to:CLIENTE,template:{name:'boas_vindas',language:{code:'pt_BR'}}},
    {to:CLIENTE,text:'Batom Rose\n[Comprar agora | Pôr na sacola]'},{to:CLIENTE,text:'Rose lipstick'}]);
   assert.equal(await estado(m.id),'completed');
+  turno=async({mensagem})=>({text:'público: '+mensagem});
+ });
+ await t.test('a pace from the plugin: read and "typing…" only when an answer is coming; each bubble after the first waits by its length',async()=>{
+  sent.length=0;reads.length=0;
+  const pause={perCharMs:10,minMs:150,maxMs:400};
+  turno=async({mensagem,onAnswer})=>{
+   if(mensagem==='held')return {text:null,motivo:'held'};
+   onAnswer({typing:true,pause});
+   return {text:'x',saidas:[{tipo:'texto',texto:'Oi!'},{tipo:'texto',texto:'a'.repeat(30)},{tipo:'botao',texto:'b'.repeat(100),rotulo:'Ver',url:'https://x.example/p'}]};};
+  // A person from the team holds the conversation: no answer, so no read mark and no "typing…".
+  await chegar(msg(CLIENTE,'held'));
+  assert.deepEqual([sent,reads],[[],[]]);
+  const a=msg(CLIENTE,'oi'),b=msg(CLIENTE,'tudo bem?');times.length=0;await together(()=>chegar(a,b));
+  assert.deepEqual(sent.map(x=>x.text??x.interactive.body.text),['Oi!','a'.repeat(30),'b'.repeat(100)]);
+  // The last message of the batch: once when the answer is coming, once for each wait.
+  assert.deepEqual(reads,[['synthetic-phone',b.id],['synthetic-phone',b.id],['synthetic-phone',b.id]]);
+  const gaps=[times[1]-times[0],times[2]-times[1]];
+  assert.ok(gaps[0]>=280&&gaps[1]>=380,`30 characters wait 300 ms and 100 wait the 400 ms limit, got ${gaps}`);
+  // A pace alone, without "typing…": the bubbles wait and nothing is marked as read.
+  sent.length=0;reads.length=0;times.length=0;
+  turno=async({onAnswer})=>{onAnswer({typing:false,pause});return {text:'Um parágrafo.'};};
+  await chegar(msg(CLIENTE,'oi'));
+  assert.deepEqual([sent.map(x=>x.text),reads],[['Um parágrafo.'],[]]);
+  // No pace: everything leaves at once, as before.
+  sent.length=0;times.length=0;
+  turno=async()=>({text:'x',saidas:[{tipo:'texto',texto:'Oi!'},{tipo:'texto',texto:'a'.repeat(30)}]});
+  await chegar(msg(CLIENTE,'oi'));
+  assert.ok(sent.length===2&&times[1]-times[0]<100&&!reads.length,'no pace, no wait');
+  // The process is closing: what is left goes out without waiting.
+  let closing=false;const pace=bubblePacer({perCharMs:0,minMs:5000,maxMs:5000},{skip:()=>closing});
+  const t0=Date.now();await pace(10);closing=true;await pace(10);
+  assert.ok(Date.now()-t0<1000,'a closing process does not wait');
   turno=async({mensagem})=>({text:'público: '+mensagem});
  });
  await t.test('a rejected output falls back to its backup text; with an image, the next one waits for delivery',async()=>{

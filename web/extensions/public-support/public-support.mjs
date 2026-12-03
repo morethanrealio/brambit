@@ -664,6 +664,11 @@ export function retainedByTool(tools) {
 //   waListSources, waListRecipients, waListPhone: who a WhatsApp campaign may go to, from
 //    the plugin's own records, and how a number is written in its market (wa-lists.mjs
 //    has the format).
+//   whatsappPace({agentId}) → {typing?, pause?: {perCharMs, minMs, maxMs}}: how this assistant's
+//    replies leave on WhatsApp (readPace). typing: true marks the person's message as read and
+//    shows "typing…" once the assistant is about to answer. pause: the wait before each bubble
+//    after the first, perCharMs for each character of that bubble, between minMs and maxMs.
+//    Without the hook, or with nothing on, replies leave as fast as they are ready.
 //   A hook that fails or returns garbage is ignored: the turn proceeds as if there were no plugin.
 //
 // The turn returns {text, saidas?, motivo?, userId, agentId, contatoId}. With
@@ -674,6 +679,19 @@ export function retainedByTool(tools) {
 // stopped contact (silence, nothing recorded) → contact's hourly limit (1 warning
 // per hour, then silence) → assistant's hourly limit, all contacts together →
 // owner's balance → assistant's daily cap.
+// The plugin's whatsappPace answer, only what is well formed: {typing, pause} or null (nothing on).
+// A pause never passes PACE_PAUSE_MAX_MS, whatever the plugin says.
+export const PACE_PAUSE_MAX_MS = 15_000;
+const PACE_PER_CHAR_MAX_MS = 200;
+export function readPace(r) {
+  const ms = (v, max) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, max) : 0);
+  const typing = r?.typing === true;
+  const p = r?.pause && typeof r.pause === 'object' ? r.pause : null;
+  const maxMs = ms(p?.maxMs, PACE_PAUSE_MAX_MS);
+  const pause = maxMs ? { perCharMs: ms(p.perCharMs, PACE_PER_CHAR_MAX_MS), minMs: Math.min(ms(p.minMs, PACE_PAUSE_MAX_MS), maxMs), maxMs } : null;
+  return typing || pause ? { typing, pause } : null;
+}
+
 export function createAtendimentoPublico({ store, makeProvider, recordUsage, saldo, ferramentas, agora = () => '', gastoDoDia = (id) => store.gastoDoDia(id), runAgent = runAgentPadrao, ganchos = null, prompts = null, events = null, linkBase = () => '', listen = null, markVoice = (t) => t, campaignNote = null, log = console }) {
   const noEvents = { count: async () => ({ times: 0, people: 0 }), funnel: async (steps) => steps.map(() => 0), top: async () => ({ rows: [], refs: 0 }) };
   const trackFor = (agentId, contactId) => async (kind, ref) => (events ? events.record({ agentId, contactId, kind, ref }) : false);
@@ -823,7 +841,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // listen (deps) the turn ends with motivo 'audio_off'. markVoice(transcript) is
   // what the model reads (the channel's voice note, voice-input.mjs).
   // waNumber: see store.contato.
-  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber }) {
+  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber, onAnswer = null }) {
     const agente = await store.agente(agentId);
     if (!agente?.ativo) return { text: null, motivo: 'inativo' };
     if (audio && !listen) return { text: null, motivo: 'audio_off' };
@@ -870,6 +888,11 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       }
       const limited = await hourlyLimit(agente, contato, ident);
       if (limited) return limited;
+      // Past the guards an answer is coming: the channel that asked is told, with the plugin's pace for it.
+      if (onAnswer) {
+        const pace = readPace(await gancho('whatsappPace', { agentId: agente.agent_id }));
+        if (pace) try { onAnswer(pace); } catch (e) { log.error?.('[publico] onAnswer failed:', e?.message ?? e); }
+      }
       const conversation = await store.currentConversation(contato.id, agente.conversation_idle_minutes ?? null);
       const indisponivel = async (motivo) => {
         await store.registrar(contato.id, [entrada, { role: 'assistant', content: RESPOSTA_INDISPONIVEL }], conversation);
