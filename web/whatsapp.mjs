@@ -117,12 +117,13 @@ export function prepararTextoWa(text) {
 const replyButtons = (body, buttons) => ({ type: 'interactive', interactive: { type: 'button', body: { text: body },
   action: { buttons: [buttons.confirm, buttons.cancel].map((b) => ({ type: 'reply', reply: { id: b.data, title: b.text.slice(0, 20) } })) } } });
 
-async function sendText(to, text, { requireReceipt = false, tracking, reenvio = false, buttons = null } = {}) {
+async function sendText(to, text, { requireReceipt = false, tracking, reenvio = false, buttons = null, pace = null } = {}) {
   const wamids = [];
   const parts = prepararTextoWa(text);
   await tracking?.start({ total: parts.length, recipient: to });
   for (const [part, parte] of parts.entries()) {
     try {
+      await pace?.(parte.length);
       const opaque = await tracking?.beforePart(part);
       const enviar = () => graph(`${PHONE_ID()}/messages`, {
         messaging_product: 'whatsapp', to,
@@ -172,16 +173,34 @@ const corpoDaSaida = async (s) => {
     action: { name: 'cta_url', parameters: { display_text: s.rotulo, url: s.url } } } };
   return { type: 'template', template: { name: s.nome, language: { code: s.idioma }, ...(s.componentes.length ? { components: await imagensDoTemplate(s.componentes) } : {}) } };
 };
-async function sendSaidas(to, saidas, { requireReceipt = false, reenvio = false } = {}) {
+// The pace of a public reply (the plugin's whatsappPace, extensions/public-support/public-support.mjs):
+// call it before each bubble with the bubble's length. The first one leaves at once; each of the
+// others waits perCharMs per character, between minMs and maxMs, counted from the bubble before
+// (an image's upload and its delivery wait are part of it). typing() shows "typing…" again for
+// the wait; once skip() is true (the process is closing, or the person wrote again) a wait
+// under way ends and what is left goes out without waiting.
+const PACE_SKIP_CHECK_MS = 200;
+export function bubblePacer({ perCharMs, minMs, maxMs }, { typing = null, skip = () => false } = {}) {
+  let last = 0;
+  return async (chars) => {
+    const until = last && !skip() ? last + Math.min(maxMs, Math.max(minMs, chars * perCharMs)) : 0;
+    if (until > Date.now()) typing?.();
+    while (until > Date.now() && !skip()) await new Promise((r) => setTimeout(r, Math.min(PACE_SKIP_CHECK_MS, until - Date.now())));
+    last = Date.now();
+  };
+}
+const charsDaSaida = (s) => (s.tipo === 'imagem' ? s.legenda : s.texto)?.length || 0;
+async function sendSaidas(to, saidas, { requireReceipt = false, reenvio = false, pace = null } = {}) {
   const wamids = [];
   for (const [i, s] of saidas.entries()) {
     const ultima = i === saidas.length - 1;
     try {
-      if (s.tipo === 'texto') { wamids.push(...await sendText(to, s.texto, { requireReceipt, reenvio })); continue; }
-      if (s.tipo === 'data') { if (s.reserva) wamids.push(...await sendText(to, s.reserva, { requireReceipt, reenvio })); continue; }
+      if (s.tipo === 'texto') { wamids.push(...await sendText(to, s.texto, { requireReceipt, reenvio, pace })); continue; }
+      if (s.tipo === 'data') { if (s.reserva) wamids.push(...await sendText(to, s.reserva, { requireReceipt, reenvio, pace })); continue; }
       // Reply buttons aren't sent as WhatsApp buttons yet: the text lists the labels.
-      if (s.tipo === 'replies') { wamids.push(...await sendText(to, `${s.texto}\n[${s.replies.map((r) => r.rotulo).join(' | ')}]`, { requireReceipt, reenvio })); continue; }
+      if (s.tipo === 'replies') { wamids.push(...await sendText(to, `${s.texto}\n[${s.replies.map((r) => r.rotulo).join(' | ')}]`, { requireReceipt, reenvio, pace })); continue; }
       const corpo = await corpoDaSaida(s);
+      await pace?.(charsDaSaida(s));
       const enviar = () => graph(`${PHONE_ID()}/messages`, { messaging_product: 'whatsapp', to, ...corpo });
       let id;
       try {
@@ -850,7 +869,14 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
     const b=esperaPublico.get(key);if(!b||closing||filaPublico.has(key))return;
     esperaPublico.delete(key);clearTimeout(b.timer);
     const {from,number}=b,via=fn=>withWaNumber(number,fn);
-    const turno=args=>publico.turno({endereco:from,...args,...(number?{numero:number.phoneId}:{})});
+    // The assistant's pace on WhatsApp, when a plugin set one (whatsappPace): the turn says
+    // it is about to answer and only then the person's last message is marked as read, with
+    // "typing…"; the bubbles of the reply then leave with a pause between them (bubblePacer),
+    // until the person writes again: then the rest leaves at once and the new message gets its turn.
+    let pace=null;const lastId=b.msgs.findLast(m=>m.id&&m.type!=='reaction')?.id;
+    const typing=()=>{if(pace?.typing&&lastId)void via(()=>markRead(lastId));};
+    const wroteAgain=()=>!!esperaPublico.get(key)?.msgs.some(m=>m.type!=='reaction');
+    const turno=args=>publico.turno({endereco:from,...args,onAnswer:p=>{pace=p;typing();},...(number?{numero:number.phoneId}:{})});
     const inboxIds=b.msgs.map(m=>m._inboxId).filter(Boolean);
     const work=(async()=>{
       try{
@@ -866,7 +892,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
           }
           const fromTurn=!!r||!!mensagem;
           if(!r)r=mensagem?await turno({mensagem}):{text:PUBLICO_SO_TEXTO};
-          const opts={requireReceipt:inboxIds.length>0,reenvio:true};
+          const opts={requireReceipt:inboxIds.length>0,reenvio:true,...(pace?.pause?{pace:bubblePacer(pace.pause,{typing,skip:()=>closing||wroteAgain()})}:{})};
           const wamids=await via(async()=>r?.saidas?.length?sendSaidas(from,r.saidas,opts):r?.text?sendText(from,r.text,opts):[]);
           if(fromTurn&&r?.motivo!=='sem_saldo')billWa(r?.userId,wamids.length,{agentId:r?.agentId});
         }
