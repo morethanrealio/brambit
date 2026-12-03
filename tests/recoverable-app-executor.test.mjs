@@ -5,6 +5,7 @@ import {filePage} from '../core-proto/file-page.mjs';
 import {searchAppCode} from '../web/app-code-search.mjs';
 import {runAppTask,closeTaskHistory,makeAppTaskControlTool} from '../web/app-task-runner.mjs';
 import {makeConstruirAppTool} from '../web/coding-subagent.mjs';
+import {APP_TASK_SUMMARY_SYSTEM} from '../web/app-task-summary.mjs';
 import {gateTool,takePending,isReactionConfirmable} from '../web/confirm.mjs';
 import {createAppBuildJournal} from '../web/app-build-state.mjs';
 let checks=0;const ok=x=>{assert.ok(x);checks++;};const eq=(a,b)=>{assert.deepEqual(a,b);checks++;};
@@ -76,7 +77,7 @@ eq(searchAppCode(files,{texto:'.*'}).resultados.length,0);eq(searchAppCode(files
  const store=memory(),f=registry();await runAppTask({store,scope:'compact',objetivo:'Original objective',tools:f.r,system:'x',provider:seq([end])});
  const task=store.records.get('compact');task.status='paused';task.history=Array.from({length:24},(_,i)=>({role:i%2?'assistant':'user',content:'context '+i+' '+ 'x'.repeat(10000)}));
  let main=0,compacts=0,compactionBill=0;const out=await runAppTask({store,scope:'compact',objetivo:'Continue',tools:f.r,system:'x',onUsage:u=>{if(u.kind==='compact'){ok(u.noBill);compactionBill++;}},provider:{name:'f',complete:async({system,messages})=>{
-  if(system.startsWith('Resuma')){compacts++;return {...end,text:'Revisão parcial. Falta outro arquivo.'};}
+  if(system===APP_TASK_SUMMARY_SYSTEM){compacts++;return {...end,text:'Revisão parcial. Falta outro arquivo.'};}
   main++;if(main>8)ok(messages[0].content.includes('Original objective'));
   return main<11?step('ler_arquivo_do_app',{caminho:'part'+main+'.js'},String(main)):end;
  }}});eq(out.app_build.motivo,'report_rejected');eq(compacts,1);eq(compactionBill,1);

@@ -16,13 +16,13 @@ async function fixture(t){
  const seal=text=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);const b=Buffer.concat([c.update(text),c.final()]);return Buffer.concat([iv,c.getAuthTag(),b]).toString('base64')};
  const open=text=>{const b=Buffer.from(text,'base64'),d=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));d.setAuthTag(b.subarray(12,28));return Buffer.concat([d.update(b.subarray(28)),d.final()]).toString()};
  const store=name=>createAppTaskStore({root:path.join(root,name),seal,open});
- const app=store('tasks'),jobStore=store('jobs');let content='old',modelSteps=0,patches=0;const cached=new Map(),billed=[];
+ const app=store('tasks'),jobStore=store('jobs');let content='old',modelSteps=0,patches=0,pageChars;const cached=new Map(),billed=[];
  const agent={id:'agent',category:'pessoal',perm_mode:'aceitar_edicoes',model:'fake',active_project_id:null};
  const revision=()=>crypto.createHash('sha256').update(content).digest('hex');
  const listing=async()=>({ok:true,alvo_validacao:'owner:demo',revisao:revision(),arquivos:[{caminho:'server.js',hash:revision()}]});
  const hostTools=()=>[
   {name:'listar_arquivos_do_app',run:listing},
-  {name:'ler_arquivo_do_app',run:async a=>{assert.equal(a.nome_do_sistema,'demo');return {ok:true,arquivo:'server.js',hash:revision(),conteudo:content};}},
+  {name:'ler_arquivo_do_app',run:async(a,ctx)=>{assert.equal(a.nome_do_sistema,'demo');pageChars=ctx?.pageChars;return {ok:true,arquivo:'server.js',hash:revision(),conteudo:content};}},
   {name:'editar_arquivo_do_app',run:async a=>{assert.equal(a.nome_do_sistema,'demo');assert.equal(a.trecho_antigo,content);content=a.trecho_novo;patches++;return {ok:true,alvo_validacao:'owner:demo',arquivo:'server.js',hash:revision()};}},
   {name:'validar_rascunho_do_app',run:async()=>({ok:true,alvo_validacao:'owner:demo',revisao:revision(),validacao:'aprovado'})},
  ];
@@ -42,7 +42,7 @@ async function fixture(t){
  let tail=Promise.resolve();const pool={connect:async()=>{const prev=tail;let release;tail=new Promise(r=>release=r);await prev;return {release,query:(...a)=>db.query(...a)}}};
  const deliver=job=>appendThreadMessage(pool,'fixture',{threadId:job.threadId,userId:job.userId,text:job.result.text,deliveryKey:codingDeliveryKey(job),clean:x=>x});
  t.after(async()=>{await db.close();await fs.rm(root,{recursive:true,force:true})});
- return {root,store,app,jobStore,deps,agent,provider,listing,db,deliver,billed,get patches(){return patches},get steps(){return modelSteps}};
+ return {root,store,app,jobStore,deps,agent,provider,listing,db,deliver,billed,get patches(){return patches},get steps(){return modelSteps},get pageChars(){return pageChars}};
 }
 test('real encrypted stores: approved control → restart recovery → basic adapter → tools → idempotent history delivery',async t=>{
  const f=await fixture(t),session='owner:agent:thread:app',scope=JSON.stringify([session,'demo','']);
@@ -58,6 +58,7 @@ test('real encrypted stores: approved control → restart recovery → basic ada
  assert.equal((await approvals.peek()).state,'approved');
  await runtime.recoverApprovals(jobs);assert.equal((await jobs.status(identity)).programming_job.state,'queued');
  await jobs.drive(codingJobScope(identity));assert.equal((await jobs.status(identity)).programming_job.state,'completed');assert.equal(f.patches,1);assert.equal(f.steps,4);
+ assert.equal(f.pageChars,6000,'the job hands the task\'s page size down to the read tool');
  assert.equal((await f.db.query('SELECT * FROM fixture.messages')).rows.length,1);
  // Crash gap: executor saved completion, but worker did not save its terminal receipt.
  await f.jobStore.withTask(codingJobScope(identity),async({record,save})=>save({...record,state:'running',delivered:false,result:null}));

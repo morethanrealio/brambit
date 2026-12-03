@@ -1,6 +1,10 @@
 import {createHash} from 'node:crypto';
 import {createReadCoverage} from './app-read-coverage.mjs';
+import {FILE_PAGE_CHARS} from '../core-proto/file-page.mjs';
 export const DEFAULT_CODING_CONTEXT_CHARS=144000;
+// The most a caller may ask for, whatever the model's window: past this a call with
+// no cached prefix costs too much and nobody measured the provider at that size.
+export const MAX_CODING_CONTEXT_CHARS=600000;
 const clone=x=>JSON.parse(JSON.stringify(x));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const parse=text=>{try{return JSON.parse(text)}catch{return null}};
@@ -17,8 +21,10 @@ export function visibleCodeCoverage(messages){
 // The worker owns coding context. Do not simultaneously apply the principal
 // turn's four-message eviction policy. This is an input working-set bound, not
 // a model context-window increase or an accumulated token/call allowance.
-export function createCodingContext({store,scope,task,persist,maxChars=DEFAULT_CODING_CONTEXT_CHARS,currentAccess}){
- if(!Number.isSafeInteger(maxChars)||maxChars<4000||maxChars>DEFAULT_CODING_CONTEXT_CHARS)throw Error('Invalid coding context bound');
+// pageChars is the file page the caller's read tool serves (see app-working-set.mjs).
+export function createCodingContext({store,scope,task,persist,maxChars=DEFAULT_CODING_CONTEXT_CHARS,pageChars=FILE_PAGE_CHARS,currentAccess}){
+ if(!Number.isSafeInteger(maxChars)||maxChars<4000||maxChars>MAX_CODING_CONTEXT_CHARS)throw Error('Invalid coding context bound');
+ if(!Number.isSafeInteger(pageChars)||pageChars<1)throw Error('Invalid coding context page');
  task.contextArtifacts??={};task.contextStats??={archived:0,recovered:0,cacheHits:0};
  const artifactScope=ref=>JSON.stringify(['coding-context',scope,task.id,ref]);
  const readRecord=async key=>store.read?store.read(key):store.withTask(key,async({record})=>record);
@@ -91,13 +97,13 @@ export function createCodingContext({store,scope,task,persist,maxChars=DEFAULT_C
  }
  async function cachedRead(args,access){
   if(access?.ok!==true)return null;
-  const arquivo=args.caminho,inicio=args.inicio??0,limite=args.limite??6000;
+  const arquivo=args.caminho,inicio=args.inicio??0,limite=args.limite??pageChars;
   if(typeof arquivo!=='string'||!Number.isSafeInteger(inicio)||inicio<0||!Number.isSafeInteger(limite)||limite<1)return null;
   const hash=access.arquivos?.find(x=>x.caminho===arquivo)?.hash;
   if(!hash||(inicio>0&&!args.hash_esperado)||(args.hash_esperado&&args.hash_esperado!==hash))return null;
   const entries=Object.entries(task.contextArtifacts).filter(([,x])=>x.arquivo===arquivo&&x.hash===hash&&x.inicio<=inicio&&x.fim>inicio);
   for(const [ref,meta] of entries){
-   const fim=Math.min(inicio+Math.min(limite,6000),meta.total_chars);if(!Number.isSafeInteger(fim)||meta.fim<fim)continue;
+   const fim=Math.min(inicio+Math.min(limite,pageChars),meta.total_chars);if(!Number.isSafeInteger(fim)||meta.fim<fim)continue;
    const record=await load(ref),d=record&&parse(record.text);if(!fullPage(d))continue;
    const begin=inicio-d.inicio;let end=fim-d.inicio;
    if(begin&&/[\uDC00-\uDFFF]/.test(d.conteudo[begin])&&/[\uD800-\uDBFF]/.test(d.conteudo[begin-1]))return null;
@@ -114,7 +120,7 @@ export function createCodingContext({store,scope,task,persist,maxChars=DEFAULT_C
    const meta=Object.hasOwn(task.contextArtifacts,call.args?.ref||'')?task.contextArtifacts[call.args.ref]:null;
    if(meta?.arquivo)ref=meta;
   }else if(call.name==='ler_arquivo_do_app'){
-   const a=call.args||{},i=a.inicio??0,n=Math.min(a.limite??6000,6000);
+   const a=call.args||{},i=a.inicio??0,n=Math.min(a.limite??pageChars,pageChars);
    if(!Number.isSafeInteger(i)||i<0||!Number.isSafeInteger(n)||n<1)return false;
    const candidates=(task.readCoverage||[]).filter(x=>x.arquivo===a.caminho&&(!a.hash_esperado||x.hash===a.hash_esperado));
    const x=candidates.at(-1);if(x?.total_chars!==null&&Number.isSafeInteger(x?.total_chars))ref={arquivo:x.arquivo,hash:x.hash,inicio:i,fim:Math.min(i+n,x.total_chars),total_chars:x.total_chars};
