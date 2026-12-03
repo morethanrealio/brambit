@@ -7,7 +7,8 @@
 // goes with the turn only as the answer to the assistant's request. A message to an extra
 // number goes to public support whoever sent it, and its reply leaves through that number.
 // With a pace from the plugin, the person's message is marked as read with "typing…" only
-// when the turn says an answer is coming, and the bubbles after the first one wait.
+// when the turn says an answer is coming, and the bubbles after the first one wait, until
+// the person writes again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inboxFixture,uuid} from '../test-support/wa-inbox-fixture.mjs';
@@ -157,6 +158,19 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   let closing=false;const pace=bubblePacer({perCharMs:0,minMs:5000,maxMs:5000},{skip:()=>closing});
   const t0=Date.now();await pace(10);closing=true;await pace(10);
   assert.ok(Date.now()-t0<1000,'a closing process does not wait');
+  // The person writes again during the reply: the wait under way ends, what is left goes out
+  // at once and the new message gets its turn. A reaction is not writing.
+  sent.length=0;
+  const long={perCharMs:0,minMs:2500,maxMs:2500};
+  turno=async({mensagem,onAnswer})=>{onAnswer({typing:false,pause:long});
+   return mensagem==='long'?{text:'x',saidas:['one','two','three'].map(texto=>({tipo:'texto',texto}))}:{text:'público: '+mensagem};};
+  const arrive=async m=>{await h.accept(payload([m]));await h.process(payload([m]));};
+  await arrive(msg(CLIENTE,'long'));await until(async()=>sent.length===1);
+  await arrive(msg(CLIENTE,null,{type:'reaction',text:undefined,reaction:{emoji:'👍'}}));await wait(400);
+  assert.equal(sent.length,1,'a reaction does not end the wait');
+  const t1=Date.now();await arrive(msg(CLIENTE,'wait'));await until(async()=>sent.length===4);
+  assert.ok(Date.now()-t1<1500,'the rest left without the two waits');
+  assert.deepEqual(sent.map(x=>x.text),['one','two','three','público: wait']);await until(done);
   turno=async({mensagem})=>({text:'público: '+mensagem});
  });
  await t.test('a rejected output falls back to its backup text; with an image, the next one waits for delivery',async()=>{

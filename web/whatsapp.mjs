@@ -177,12 +177,15 @@ const corpoDaSaida = async (s) => {
 // call it before each bubble with the bubble's length. The first one leaves at once; each of the
 // others waits perCharMs per character, between minMs and maxMs, counted from the bubble before
 // (an image's upload and its delivery wait are part of it). typing() shows "typing…" again for
-// the wait; skip() true (the process is closing) sends without waiting.
+// the wait; once skip() is true (the process is closing, or the person wrote again) a wait
+// under way ends and what is left goes out without waiting.
+const PACE_SKIP_CHECK_MS = 200;
 export function bubblePacer({ perCharMs, minMs, maxMs }, { typing = null, skip = () => false } = {}) {
   let last = 0;
   return async (chars) => {
-    const ms = last && !skip() ? Math.min(maxMs, Math.max(minMs, chars * perCharMs)) - (Date.now() - last) : 0;
-    if (ms > 0) { typing?.(); await new Promise((r) => setTimeout(r, ms)); }
+    const until = last && !skip() ? last + Math.min(maxMs, Math.max(minMs, chars * perCharMs)) : 0;
+    if (until > Date.now()) typing?.();
+    while (until > Date.now() && !skip()) await new Promise((r) => setTimeout(r, Math.min(PACE_SKIP_CHECK_MS, until - Date.now())));
     last = Date.now();
   };
 }
@@ -868,9 +871,11 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
     const {from,number}=b,via=fn=>withWaNumber(number,fn);
     // The assistant's pace on WhatsApp, when a plugin set one (whatsappPace): the turn says
     // it is about to answer and only then the person's last message is marked as read, with
-    // "typing…"; the bubbles of the reply then leave with a pause between them (bubblePacer).
+    // "typing…"; the bubbles of the reply then leave with a pause between them (bubblePacer),
+    // until the person writes again: then the rest leaves at once and the new message gets its turn.
     let pace=null;const lastId=b.msgs.findLast(m=>m.id&&m.type!=='reaction')?.id;
     const typing=()=>{if(pace?.typing&&lastId)void via(()=>markRead(lastId));};
+    const wroteAgain=()=>!!esperaPublico.get(key)?.msgs.some(m=>m.type!=='reaction');
     const turno=args=>publico.turno({endereco:from,...args,onAnswer:p=>{pace=p;typing();},...(number?{numero:number.phoneId}:{})});
     const inboxIds=b.msgs.map(m=>m._inboxId).filter(Boolean);
     const work=(async()=>{
@@ -887,7 +892,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
           }
           const fromTurn=!!r||!!mensagem;
           if(!r)r=mensagem?await turno({mensagem}):{text:PUBLICO_SO_TEXTO};
-          const opts={requireReceipt:inboxIds.length>0,reenvio:true,...(pace?.pause?{pace:bubblePacer(pace.pause,{typing,skip:()=>closing})}:{})};
+          const opts={requireReceipt:inboxIds.length>0,reenvio:true,...(pace?.pause?{pace:bubblePacer(pace.pause,{typing,skip:()=>closing||wroteAgain()})}:{})};
           const wamids=await via(async()=>r?.saidas?.length?sendSaidas(from,r.saidas,opts):r?.text?sendText(from,r.text,opts):[]);
           if(fromTurn&&r?.motivo!=='sem_saldo')billWa(r?.userId,wamids.length,{agentId:r?.agentId});
         }
