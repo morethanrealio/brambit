@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { runAgent, ToolRegistry } from '../core-proto/core.mjs';
 import { executionSignature } from '../core-proto/turn-recovery.mjs';
 import { createBuildState } from './app-build-state.mjs';
-import { appTaskContinuation } from './app-task-continuation.mjs';
+import { appTaskContinuation, bootFailureOf, bootFailureNote } from './app-task-continuation.mjs';
 import { appTaskSummaryRequest, appTaskSummaryHead } from './app-task-summary.mjs';
 import { APP_TASK_LIST_TOOL, APP_TASK_LIST_GUIDANCE, makeAppTaskListTool } from './app-task-list.mjs';
 const EDITS=new Set(['escrever_arquivo_do_app','editar_arquivo_do_app','iniciar_estrutura_do_app','definir_segredo','listar_segredos','ver_logs_sistema','ver_diff','ver_historico','chamar_sistema']);
@@ -62,6 +62,10 @@ const MS=15*60_000;
 // resume starts both counts again. Sized on production jobs of 2026-12: a build that
 // completed went 80 calls before its first write, the longest one took 210 calls.
 const REQUEUE_IDLE_CALLS=120,REQUEUE_REQUEST_CALLS=480;
+// An edit that ends validated but whose app does not stay up in the proof of life goes
+// back to the model with what the start showed, at most this many times per request.
+// After that the request closes with the verdict attached, for the person to decide.
+const BOOT_REPAIRS_MAX=2;
 // Consumed calls/tokens and elapsed-time metrics survive continuation. The
 // execution time window is operational and restarts only on an explicit invocation.
 // Limits are admission bounds, not claims of exact provider pricing/token accounting.
@@ -113,6 +117,8 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // The same instruction over a task that already has history is a continuation (automatic
     // requeue or the person resuming), not a new request.
     const resuming=task.history.length>0&&task.currentInstruction===currentObjective;
+    // The last proof of life of this app, when the draft as it is now did not stay up in it.
+    const bootFailure=mode==='edicao'?bootFailureOf(record?.lastResult,access.revisao):null;
     if(!task.modelCall&&!task.pending&&!task.compactionResume){
       task.currentInstruction=currentObjective;
       task.latestUserRequest=String(userRequest||'').slice(0,12000);
@@ -348,7 +354,7 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     else try {
       task.phase='exploring';
       task.history=closeTaskHistory(task.history);task.status='active';await persist();
-      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written,taskList:task.taskList}):objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
+      result=await runAgent({provider:wrappedProvider,tools:registry,system:prompt,userInput:resuming?appTaskContinuation({mode,files:access.arquivos,written:task.written,taskList:task.taskList,bootFailure}):bootFailure?`${objetivo}\n\n${bootFailureNote(bootFailure)}`:objetivo,history:task.history,salvage:false,maxSteps:Math.max(1,cap.calls-task.calls),control,onEvent:ev=>{state.event(ev);onEvent?.(ev);}});
       task.history=copy(result.messages);
     } catch(e) {
       result={text:'A execução foi interrompida; o estado salvo precisa ser conferido antes de continuar.',termination:interruptedReason||'execution_error'};
@@ -446,10 +452,17 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
     // already-validated edit, the HOST (never the model) boots the draft in a
     // disposable container and attaches what it observed.
     //
-    // A gate that INFORMS, never one that blocks: the verdict is attached to
-    // the receipt and does not change `out.ok`, `task.status` nor
-    // `result.termination`. If the proof does not run, what gets recorded is
-    // exactly that (`prova:'nao_rodou'`), never a made-up pass or fail.
+    // The verdict is attached to the receipt and never refuses anything. If the
+    // proof does not run, what gets recorded is exactly that
+    // (`prova:'nao_rodou'`), never a made-up pass or fail.
+    //
+    // An app that does not stay up (`crashou`, `nao_subiu`) is the one case
+    // that changes how the round ends: the request is not over, so the round
+    // closes as a quantum, the job queue runs it again and the next round opens
+    // with what the start showed (bootFailureOf). Bounded by BOOT_REPAIRS_MAX
+    // and by the calls of the request; past that, and whenever there is no
+    // execution to count rounds on, the round completes with the verdict
+    // attached. An app that starts but answers wrong (`quebrado`) only informs.
     if(mode==='edicao'&&result.termination==='completed'&&out.app_build.estado==='consistencia_validada'&&tools.map.has('provar_app')){
       let prova;
       try{ prova=await tools.run('provar_app',{}); }
@@ -460,6 +473,12 @@ export async function runAppTask({store,scope,executionId,objetivo,mode='revisao
       if(typeof prova==='string')prova={ok:false,prova:'nao_rodou',error:prova.slice(0,300)};
       if(prova&&typeof prova==='object')out.app_build.prova_de_vida=prova;
       appendJournal({event:'prova_de_vida',ok:prova?.ok===true,prova:prova?.prova||null,veredito:prova?.veredito||null,at:now()});
+      const down=prova?.ok===true&&['crashou','nao_subiu'].includes(prova.veredito);
+      if(down&&executionId&&(task.autoRun.bootRepairs||0)<BOOT_REPAIRS_MAX&&task.calls-task.autoRun.startCalls<(limits.requestCalls??REQUEUE_REQUEST_CALLS)){
+        task.autoRun.bootRepairs=(task.autoRun.bootRepairs||0)+1;
+        result.termination='execution_quantum';out.ok=false;out.app_build.motivo='execution_quantum';out.app_build.estado='interrompido';
+        appendJournal({event:'boot_repair',attempt:task.autoRun.bootRepairs,at:now()});
+      }
     }
     // A completed model turn is not a functional acceptance or a complete review.
     // Over the plan cap nothing can be resumed: the next request starts fresh.
