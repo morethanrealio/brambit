@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { filePage, retainedFilePage } from '../core-proto/file-page.mjs';
-import { validateDraft, draftRevision, lintDiagnostics, confirmationFailureContext, validationPage } from '../web/app-draft-validation.mjs';
+import { validateDraft, validateDraftSyntax, draftRevision, lintDiagnostics, confirmationFailureContext, validationPage } from '../web/app-draft-validation.mjs';
 import { createBuildState, createAppBuildJournal } from '../web/app-build-state.mjs';
 import { rejectedEdit } from '../web/coding-effects.mjs';
 import { resolverAncora } from '../web/app-anchor.mjs';
@@ -37,7 +37,7 @@ let next=0,total=0;do{const p=validationPage(many,{inicio_diagnostico:next,revis
 let writes=0,owner='u1',shared=[],app={system:'demo',agent_id:'agent'},draft={},allowed=false;
 const snapshot='gz1:'+zlib.gzipSync(JSON.stringify(good)).toString('base64');
 const hostSource=fs.readFileSync('web/hosting.mjs','utf8').replace(/^import[\s\S]*?;\n/gm,'').replace(/^export \{[^\n]+\};?\n/gm,'').replace(/\bexport (?=(?:async )?function|const|let)/g,'');
-const ctx=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validationPage,draftRevision,rejectedEdit,resolverAncora,pioraSintaxe,
+const ctx=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validateDraftSyntax,validationPage,draftRevision,rejectedEdit,resolverAncora,pioraSintaxe,
  lintAppB64:()=>{throw Error('publisher not allowed');},countLines:s=>s.split('\n').length,
  dominioDosApps,urlDoApp,linkDaPagina,marca,hostingEnabled:()=>true,ctl:()=>{throw Error('SSH forbidden');},
  getAppRow:async(id,system)=>id===owner&&system==='demo'?app:null,
@@ -50,6 +50,8 @@ const tool=n=>ctx.testTools.find(t=>t.name===n);
 let r=await tool('validar_rascunho_do_app').run({nome_do_sistema:'demo'});eq(r.validacao,'aprovado');eq(r.nome_do_sistema,'demo');eq(writes,0);
 r=await tool('ler_arquivo_do_app').run({nome_do_sistema:'demo',caminho:'public/index.html'});ok(r.ok);ok(r.conteudo.includes('launchNow'));eq(writes,0);
 r=await tool('listar_arquivos_do_app').run({nome_do_sistema:'demo'});eq(r.arquivos.length,2);eq(writes,0);
+// A file that does not parse is a warning with the parser's line; it never fails the validation.
+draft={...good,'public/main.js':b64('function launchNow() {}\n);\n')};r=await tool('validar_rascunho_do_app').run({nome_do_sistema:'demo'});eq(r.validacao,'aprovado');eq(r.lint_avisos[0].tipo,'syntax_error');eq(r.lint_avisos[0].arquivo,'public/main.js');ok(/\(line 2\)$/.test(r.lint_avisos[0].message));eq(writes,0);
 draft=bad;r=await tool('validar_rascunho_do_app').run({nome_do_sistema:'demo'});eq(r.validacao,'reprovado');eq(writes,0);
 app={system:'demo',agent_id:'other'};ok(!(await tool('validar_rascunho_do_app').run({nome_do_sistema:'demo'})).ok);eq(writes,0);
 app=null;draft=good;r=await tool('validar_rascunho_do_app').run({nome_do_sistema:'demo'});eq(r.validacao,'aprovado');eq(writes,0);

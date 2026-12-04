@@ -12,9 +12,11 @@
 // parses: it does not execute the code, does not import a module, does not
 // resolve a dependency.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import vm from 'node:vm';
 
 const JS = /\.(js|mjs|cjs)$/i;
 const PY = /\.py$/i;
@@ -96,4 +98,66 @@ export async function pioraSintaxe(rel, fonteAntes, fonteDepois) {
   const antes = await checarSintaxe(rel, fonteAntes);
   if (antes.estado !== 'ok') return null;
   return { erro: depois.erro };
+}
+
+// ── Whole-draft pass, for the validation tool ──
+// The write gate above only sees the file an edit touches, and lets through a
+// file that was already broken. A file that does not parse then stayed in the
+// draft with nothing pointing at it: the static validation approved the app
+// and only the boot found out. This pass names every such file, with the
+// parser's message and line, for the model to fix.
+//
+// It only ever REPORTS: the caller turns the result into a warning, never into
+// a refusal, because an app that works may carry a file this parser rejects (a
+// script the page compiles itself, say).
+const DRAFT_ISSUES_MAX = 8;
+const DRAFT_PASS_MS = 20000;
+const CACHE_MAX = 400;
+const parsed = new Map(); // digest of the source -> { estado, erro? }, oldest dropped first
+
+// What compiles as a plain script needs no child process. This read is looser
+// than the two in checarSintaxe, so it only ever clears a file.
+function compilesAsScript(source) {
+  try { new vm.Script(source); return true; } catch { return false; }
+}
+
+async function parseOnce(rel, source) {
+  if (Buffer.byteLength(source, 'utf8') > MAX_BYTES) return { estado: 'pulado' };
+  if (JS.test(rel) && compilesAsScript(source)) return { estado: 'ok' };
+  const key = createHash('sha256').update(`${JS.test(rel) ? 'js' : PY.test(rel) ? 'py' : 'json'}\n${source}`).digest('hex');
+  const known = parsed.get(key);
+  if (known) return known;
+  const result = await checarSintaxe(rel, source);
+  // 'pulado' may be a timeout or a missing binary: never remembered.
+  if (result.estado !== 'pulado') {
+    if (parsed.size >= CACHE_MAX) parsed.delete(parsed.keys().next().value);
+    parsed.set(key, result);
+  }
+  return result;
+}
+
+// One line for a diagnostic: what the parser said and where, never the
+// offending source line (diagnostics are stored and must not carry app code).
+function issueMessage(rel, erro) {
+  const text = String(erro || '');
+  const said = text.split('\n')[0].replace(/, (?:\.\.\.)?"[\s\S]*$/, '').trim() || 'syntax error';
+  const line = text.split('\n').map((l) => (l.startsWith(`${rel}:`) ? l.slice(rel.length + 1) : (/^\s*File "x", line (\d+)/.exec(l) || [])[1]))
+    .find((n) => /^\d+$/.test(n || ''));
+  return (line && !/\bline \d+/.test(said) ? `${said} (line ${line})` : said).slice(0, 300);
+}
+
+/**
+ * Files of a draft ({ path: base64 }) that do not parse, at most
+ * DRAFT_ISSUES_MAX, as lint diagnostics: { tipo: 'syntax_error', arquivo, message }.
+ */
+export async function draftSyntaxIssues(filesB64) {
+  const issues = [];
+  const deadline = Date.now() + DRAFT_PASS_MS;
+  for (const rel of Object.keys(filesB64 || {}).sort()) {
+    if (issues.length >= DRAFT_ISSUES_MAX || Date.now() > deadline) break;
+    if (!sintaxeChecavel(rel) || typeof filesB64[rel] !== 'string') continue;
+    const result = await parseOnce(rel, Buffer.from(filesB64[rel], 'base64').toString('utf8'));
+    if (result.estado === 'erro') issues.push({ tipo: 'syntax_error', arquivo: rel, message: issueMessage(rel, result.erro) });
+  }
+  return issues;
 }

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lintAppB64 } from './applint.mjs';
+import { draftSyntaxIssues } from './app-syntax.mjs';
 // Pure, no boot/build, no writes, no external calls. Hash includes paths+bytes.
 export function draftRevision(files) {
   const h = createHash('sha256');
@@ -13,13 +14,23 @@ export function validateDraft(files) {
     lint_erros:lint.erros, lint_avisos:lint.avisos,
     escopo:'Consistência estática do código lido. NÃO valida boot, publicação, UX nem funcionamento em navegador.' };
 }
+// The same validation plus a parser over every file, for the tool the builder
+// calls. A file that does not parse comes back as a WARNING ahead of the others:
+// it tells the model what to fix and never changes `validacao`, so it cannot
+// refuse a publication.
+export async function validateDraftSyntax(files) {
+  const result = validateDraft(files);
+  if (!result.ok) return result;
+  const issues = await draftSyntaxIssues(files);
+  return issues.length ? { ...result, lint_avisos:[...issues, ...result.lint_avisos] } : result;
+}
 // Never forward arbitrary fields/code/secrets as structured lint diagnostics.
 export function lintDiagnostics(result, maxChars = 10000) {
   const clean = value => String(value ?? '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 500);
   const out = { lint_erros:[], lint_avisos:[], omitidos:0 };
   for (const field of ['lint_erros','lint_avisos']) for (const item of Array.isArray(result?.[field]) ? result[field] : []) {
     const d = {};
-    for (const k of ['tipo','funcao','arquivo','chamada','sugestao']) if (typeof item?.[k] === 'string') d[k] = clean(item[k]);
+    for (const k of ['tipo','funcao','arquivo','chamada','sugestao','message']) if (typeof item?.[k] === 'string') d[k] = clean(item[k]);
     for (const k of ['arquivos','referenciado_em']) if (Array.isArray(item?.[k])) d[k] = item[k].slice(0, 30).map(clean);
     out[field].push(d);
     if (JSON.stringify(out).length > maxChars) { out[field].pop(); out.omitidos++; }

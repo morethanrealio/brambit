@@ -58,3 +58,17 @@ test('a validated edit tells the owner what changed and offers to publish for te
   assert.match(appEditingReply(b, 'es'), /¿La publico para que la pruebes\?$/);
   assert.equal(appEditingReply({ ...b, objetivo:'' }), 'As alterações desta etapa estão salvas. Ainda não publiquei essa versão. Quer publicar essa versão ou ajustar mais alguma coisa?');
 });
+
+test('the reply follows what the proof of life saw: an app that did not start is never offered for publication', () => {
+  const b = { estado:'consistencia_validada', motivo:'completed', validacao:'aprovado', revisao:'a'.repeat(64), arquivos:['server.js'], objetivo:'Somar o frete no total.' };
+  const proof = veredito => ({ ok:true, prova:'rodou', veredito, log_do_crash:'SECRET_LOG' });
+  for (const veredito of ['crashou','nao_subiu']) for (const [lang, down, publish] of [['pt-BR',/não ligou/,/publicar/],['en',/did not come up/,/publish it|to publish/],['es',/no arrancó/,/publico|publicar/]]) {
+    const text = appEditingReply({ ...b, prova_de_vida:proof(veredito) }, lang);
+    assert.match(text, down); assert.doesNotMatch(text, publish); assert.doesNotMatch(text, /SECRET/); assert.ok(text.endsWith('?'));
+  }
+  assert.equal(appEditingReply({ ...b, prova_de_vida:proof('passou') }),
+    'Salvei as alterações para: somar o frete no total. Testei ligar o app aqui e ele ligou normalmente. A versão no ar ainda não tem essa mudança. Posso publicar pra você testar?');
+  // A proof that did not run, and an app that started, say nothing about starting.
+  for (const prova_de_vida of [{ ok:false, prova:'nao_rodou' }, proof('quebrado'), undefined])
+    assert.equal(appEditingReply({ ...b, prova_de_vida }), appEditingReply(b));
+});

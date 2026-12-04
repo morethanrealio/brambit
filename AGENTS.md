@@ -183,6 +183,25 @@ from going on forever:
   `web/app-task-list.mjs`), saved in the task record and given back at the head
   of a summary and when a task resumes. It is a plan, never evidence.
 
+An edit that ends validated is started by the host in a disposable container
+(`provar_app`, the proof of life; the model never sees the tool). What follows
+from the verdict:
+
+- An app that does not stay up (`crashou`, `nao_subiu`) closes the round as
+  `execution_quantum`, so the queue runs the request again, and the next round
+  opens with what the start showed (`bootFailureOf` in
+  `web/app-task-continuation.mjs`). At most `BOOT_REPAIRS_MAX` times per
+  request; then the request completes with the verdict attached. Outside a job
+  there is no execution to count rounds on, so nothing is requeued.
+- The reply to the person reads the verdict (`web/app-editing-reply.mjs`): an
+  app that did not start is never offered for publication.
+- A proof that did not run (`nao_rodou`) and an app that starts but answers
+  wrong (`quebrado`) only inform; neither changes the outcome or the reply.
+- `validar_rascunho_do_app` also names every file that does not parse
+  (`draftSyntaxIssues` in `web/app-syntax.mjs`), as a warning: it never changes
+  `validacao`. A test that loads `web/hosting.mjs` as text in a `vm` context
+  has to pass `validateDraftSyntax` in.
+
 `codar` in advanced mode (`web/coding-task-runner.mjs`) runs in the same rounds,
 requeued the same way. One request is bounded in model calls there too
 (`REQUEUE_REQUEST_CALLS`, ending in `requeue_limit`), and the count starts again

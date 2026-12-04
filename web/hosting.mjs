@@ -13,7 +13,7 @@ import { searchAppCode } from './app-code-search.mjs';
 // environment).
 
 import { filePage } from '../core-proto/file-page.mjs';
-import { validateDraft, validationPage, draftRevision } from './app-draft-validation.mjs';
+import { validateDraftSyntax, validationPage, draftRevision } from './app-draft-validation.mjs';
 import zlib from 'node:zlib';
 import { createHash, randomBytes } from 'node:crypto';
 import { ctl, hostingEnabled, dominioDosApps, urlDoApp } from './appshost.mjs';
@@ -1684,7 +1684,7 @@ export function hostingTools(userId, agentId, opts = {}) {
         const alvo = await alvoLeitura(nome_do_sistema, dono);
         if (alvo.error) return { ok:false, error:alvo.error };
         const files = await readDraftFiles(alvo.owner.ownerUserId, alvo.system, alvo.owner.app);
-        return { ...validationPage(validateDraft(files), { inicio_diagnostico, revisao_esperada }), nome_do_sistema:alvo.system, alvo_validacao:`${alvo.owner.ownerUserId}:${alvo.system}` };
+        return { ...validationPage(await validateDraftSyntax(files), { inicio_diagnostico, revisao_esperada }), nome_do_sistema:alvo.system, alvo_validacao:`${alvo.owner.ownerUserId}:${alvo.system}` };
       },
     },
     {

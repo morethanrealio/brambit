@@ -5,7 +5,7 @@ import fs from 'node:fs';import vm from 'node:vm';import zlib from 'node:zlib';i
 import {runAgent,ToolRegistry} from '../core-proto/core.mjs';
 import {callSignature} from '../core-proto/repetition.mjs';
 import {filePage} from '../core-proto/file-page.mjs';
-import {draftRevision,validateDraft,validationPage} from '../web/app-draft-validation.mjs';
+import {draftRevision,validateDraft,validateDraftSyntax,validationPage} from '../web/app-draft-validation.mjs';
 import {buildQuestions} from '../web/build-feedback.mjs';
 import {createBuildState,createAppBuildJournal} from '../web/app-build-state.mjs';
 import {rejectedEdit} from '../web/coding-effects.mjs';
@@ -24,7 +24,7 @@ const protocol={stop:'end',protocolError:{code:'unknown_tool',retryable:true}};
 function fixture(owner='u',system='demo'){
  let files={'public/a.js':b64('function a() {}')},writes=0,reads=0,external=0;let app={system,agent_id:'agent'},allow=false;
  const source=fs.readFileSync('web/hosting.mjs','utf8').replace(/^import[\s\S]*?;\n/gm,'').replace(/^export \{[^\n]+\};?\n/gm,'').replace(/\bexport (?=(?:async )?function|const|let)/g,'');
- const context=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validationPage,draftRevision,rejectedEdit,resolverAncora,pioraSintaxe,
+ const context=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validateDraftSyntax,validationPage,draftRevision,rejectedEdit,resolverAncora,pioraSintaxe,
   countLines:s=>s.split('\n').length,dominioDosApps,urlDoApp,linkDaPagina,marca,hostingEnabled:()=>true,ctl:async()=>{external++;throw Error('forbidden');},
   getAppRow:async(id,sys)=>id===owner&&sys===system?app:null,getAppDraft:async(id)=>{eq(id,owner);reads++;return {...files};},getAppSnapshot:async()=>({source_snapshot:'gz1:'+zlib.gzipSync(JSON.stringify(files)).toString('base64')}),
   listSharedAppsForCollaborator:async()=>[],resolveConnectedUser:async()=>({ok:true,userId:'other'}),isAppCollaborator:async()=>allow,

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import vm from 'node:vm';import zlib from 'node:zlib';import {createHash} from 'node:crypto';
 import {ToolRegistry} from '../core-proto/core.mjs';
 import {filePage} from '../core-proto/file-page.mjs';
-import {draftRevision,validateDraft,validationPage} from '../web/app-draft-validation.mjs';
+import {draftRevision,validateDraft,validateDraftSyntax,validationPage} from '../web/app-draft-validation.mjs';
 import {searchAppCode} from '../web/app-code-search.mjs';
 import {makeConstruirAppTool} from '../web/coding-subagent.mjs';
 import {makeAppTaskControlTool} from '../web/app-task-runner.mjs';
@@ -24,7 +24,7 @@ function fixture(caller='A'){
  const content={A:{demo:{'public/a.js':b64('function markerA() {}')},other:{'private.txt':b64('OTHER_APP_PRIVATE')}},B:{demo:{'public/a.js':b64('function markerB() {}')}}};
  let allow=true,shared=false,agent='agent',writes=0,external=0,cap=false;const reads=[];
  const src=fs.readFileSync('web/hosting.mjs','utf8').replace(/^import[\s\S]*?;\n/gm,'').replace(/^export \{[^\n]+\};?\n/gm,'').replace(/\bexport (?=(?:async )?function|const|let)/g,'');
- const ctx=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validationPage,draftRevision,searchAppCode,rejectedEdit,resolverAncora,pioraSintaxe,
+ const ctx=vm.createContext({Buffer,console,process:{env:{}},Date,Map,Set,URL,zlib,createHash,randomBytes:()=>Buffer.alloc(12),filePage,validateDraft,validateDraftSyntax,validationPage,draftRevision,searchAppCode,rejectedEdit,resolverAncora,pioraSintaxe,
  countLines:s=>s.split('\n').length,dominioDosApps,urlDoApp,linkDaPagina,marca,hostingEnabled:()=>true,ctl:async()=>{external++;throw Error('forbidden external');},
  getAppRow:async(u,s)=>content[u]?.[s]?{system:s,agent_id:agent}:null,getAppDraft:async(u,s)=>{reads.push([u,s]);return {...content[u]?.[s]};},getAppSnapshot:async()=>null,
  capBlock:async({atuais,language})=>cap?{ok:false,error:language==='en'?'No new apps on this plan.':'Wrong language.',agente:'Explain the plan limit.',plano:'starter',teto:0,atuais}:null,

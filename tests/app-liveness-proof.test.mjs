@@ -1,7 +1,8 @@
 // ── Proof of life at the end of the app task (Phase 2 of item 3, 2026-09-16 frustrations) ──
 // What's under test is the HOOK, not the container: the host runs the proof on its own
-// when the edit closes validated, attaches the verdict to the receipt and NEVER lets the proof
-// change the outcome of the task. The real container lives in ctl.py's `probe`.
+// when the edit closes validated and attaches the verdict to the receipt. Only an app that
+// does not stay up changes how the round ends, and only to send the request back to the
+// model a bounded number of times. The real container lives in ctl.py's `probe`.
 import test from 'node:test';import assert from 'node:assert/strict';
 import crypto from 'node:crypto';import fs from 'node:fs';import net from 'node:net';import tls from 'node:tls';
 import {runAppTask} from '../web/app-task-runner.mjs';
@@ -23,7 +24,7 @@ function fixture({prova,semProva=false}={}) {
   readCoverage:[{arquivo:'public/index.html',hash:hash(HTML),intervalos:[[0,HTML.length]],total_chars:HTML.length}]};
  const store={withTask:async(k,fn)=>fn({id:hash(k),record:structuredClone(record),save:async r=>{record=structuredClone(r);}})};
  const files={'public/index.html':b64(HTML)};
- let provas=0,vistaPeloModelo=false;
+ let provas=0,vistaPeloModelo=false;const inputs=[];
  const tools=new ToolRegistry();
  tools.add({name:'listar_arquivos_do_app',parameters:{},run:async()=>({ok:true,alvo_validacao:'owner:demo',revisao:draftRevision(files),
   arquivos:Object.entries(files).map(([caminho,b])=>({caminho,hash:hash(Buffer.from(b,'base64'))}))})});
@@ -33,11 +34,11 @@ function fixture({prova,semProva=false}={}) {
  if(!semProva)tools.add({name:'provar_app',parameters:{type:'object',properties:{}},run:async()=>{provas++;
   return typeof prova==='function'?prova():prova;}});
  const provider=(...results)=>{let n=0;return {complete:async input=>{
-  if(input.tools.some(x=>x.name==='provar_app'))vistaPeloModelo=true;return results[n++]||end;}};};
- return {store,tools,provider,files,
+  if(input.tools.some(x=>x.name==='provar_app'))vistaPeloModelo=true;inputs.push(input);return results[n++]||end;}};};
+ return {store,tools,provider,files,inputs,
   get provas(){return provas;},get vistaPeloModelo(){return vistaPeloModelo;},
   leitura:()=>store.withTask(scope,async({record})=>record),
-  run:(p)=>runAppTask({store,scope,mode:'edicao',objetivo:'Continue',userRequest:'Continue',system:'synthetic',tools,provider:p})};
+  run:(p,extra={})=>runAppTask({store,scope,mode:'edicao',objetivo:'Continue',userRequest:'Continue',system:'synthetic',tools,provider:p,...extra})};
 }
 const edicaoBoa=f=>f.provider(batch(call('escrever_arquivo_do_app',{caminho:'public/index.html',conteudo:HTML.replace('/api/ping','/api/pong')},'w'),
  call('validar_rascunho_do_app',{},'v')),end);
@@ -71,12 +72,39 @@ test('an app that comes up broken INFORMS, it does not block: the task still end
  assert.match(out.app_build.prova_de_vida.rotas_quebradas,/pong/);
 });
 
-test('a crash on boot becomes a verdict with a log, without touching ok or status',async()=>{
+test('a crash on boot with no execution to count rounds on becomes a verdict with a log, without touching ok or status',async()=>{
  const f=fixture({prova:{ok:true,prova:'rodou',veredito:'crashou',exit_code:1,log_do_crash:'ReferenceError: pign is not defined'}});
  const out=await f.run(edicaoBoa(f));
  assert.equal(out.ok,true);
  assert.equal(out.app_build.prova_de_vida.veredito,'crashou');
  assert.match(out.app_build.prova_de_vida.log_do_crash,/ReferenceError/);
+});
+
+// Inside a job the round that ends on an app that does not stay up closes as a quantum
+// (the reason the job queue runs again), the next round opens with what the start showed,
+// and the third failed start closes the request with the verdict for the person to read.
+test('an app that does not stay up goes back to the model with the log, twice per request at most',async()=>{
+ const f=fixture({prova:{ok:true,prova:'rodou',veredito:'crashou',exit_code:1,log_do_crash:"Error: Cannot find module './calc'"}});
+ const round=n=>f.run(f.provider(batch(call('escrever_arquivo_do_app',{caminho:'public/index.html',conteudo:HTML+`\n<!-- ${n} -->`},'w'+n),
+  call('validar_rascunho_do_app',{},'v'+n)),end),{executionId:'job-1'});
+ const said=()=>JSON.stringify(f.inputs.at(-1).messages??f.inputs.at(-1));
+ for(const attempt of [1,2]){
+  const out=await round(attempt);
+  assert.equal(out.ok,false);
+  assert.equal(out.app_build.motivo,'execution_quantum');
+  assert.equal(out.app_build.prova_de_vida.veredito,'crashou');
+  assert.equal((await f.leitura()).status,'paused');
+  if(attempt===1)assert.ok(!said().includes('Cannot find module'));
+ }
+ const last=await round(3);
+ assert.match(said(),/did not stay up[^]*Cannot find module/);
+ assert.equal(last.ok,true);
+ assert.equal(last.app_build.motivo,'completed');
+ assert.equal(last.app_build.prova_de_vida.veredito,'crashou');
+ const saved=await f.leitura();
+ assert.equal(saved.status,'completed');
+ assert.deepEqual(saved.journal.filter(x=>x.event==='boot_repair').map(x=>x.attempt),[1,2]);
+ assert.equal(f.provas,3);
 });
 
 test('a proof that does not run records exactly that, never passed nor failed',async()=>{
