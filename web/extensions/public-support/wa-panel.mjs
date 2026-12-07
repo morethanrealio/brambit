@@ -44,7 +44,8 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
     },
   };
   if (lists && readList) {
-    // The screen gets counts and a few masked numbers, never a whole number or a name.
+    // The screen gets counts and a few masked numbers. Whole numbers and names come only page by page from
+    // list-members, a POST so that only an owner or admin reaches it and the access log records it.
     get.lists = async ({ agentId }) => ({ body: { lists: await lists.list(agentId) } });
     get['list-sources'] = async ({ agentId, language }) => ({ body: { sources: await lists.sources(agentId, language), localNumbers: lists.localNumbers() } });
     get.list = async ({ agentId, query }) => {
@@ -57,6 +58,11 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
       const r = await lists.create(agentId, list, who(user), language);
       if (r.error) return { status: r.error === 'name_taken' || r.error === 'too_many' ? 409 : r.error === 'source_invalid' || r.error === 'filter_invalid' ? 400 : 422, body: r };
       return { body: { ok: true, ...r } };
+    };
+    post['list-members'] = async ({ agentId }, b) => {
+      if (!UUID.test(String(b.id ?? ''))) return bad('id_invalid');
+      const r = await lists.members(agentId, b.id, b.page);
+      return r ? { body: r } : { status: 404, body: { error: 'not_found' } };
     };
     post['list-delete'] = async ({ agentId }, b) => {
       if (!UUID.test(String(b.id ?? ''))) return bad('id_invalid');

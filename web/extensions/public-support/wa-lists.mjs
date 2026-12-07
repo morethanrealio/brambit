@@ -26,6 +26,7 @@ export const LISTS_MAX = 200; // per assistant, deleted ones aside
 export const LIST_MEMBERS_MAX = 50000;
 export const LIST_ROWS_MAX = 200000;
 export const LIST_SAMPLE = 10;
+export const LIST_PAGE = 50; // people per page of a list opened whole
 export const MEMBER_NAME_MAX = 80;
 export const LIST_SOURCES_MAX = 10;
 export const LIST_SEGMENTS_MAX = 50;
@@ -245,6 +246,18 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
     async get(agentId, id) {
       const { rows: [r] } = await pool.query(`SELECT ${COLUMNS} FROM ${S}.public_wa_lists WHERE agent_id = $1 AND id = $2 AND ready AND deleted_at IS NULL`, [agentId, id]);
       return r ? { list: view(r), sample: await sample(r.id) } : null;
+    },
+
+    // One page of a list's people, whole number and name, in the list's order → {list, members:
+    // [{phone, name}], page, pages, size} or null. Only the list's own screen asks, for an owner or admin.
+    async members(agentId, id, page = 1) {
+      const { rows: [r] } = await pool.query(`SELECT ${COLUMNS} FROM ${S}.public_wa_lists WHERE agent_id = $1 AND id = $2 AND ready AND deleted_at IS NULL`, [agentId, id]);
+      if (!r) return null;
+      const list = view(r);
+      const pages = Math.max(1, Math.ceil(list.total / LIST_PAGE));
+      const at = Math.min(Math.max(1, Math.trunc(Number(page)) || 1), pages);
+      const { rows } = await pool.query(`SELECT phone, name FROM ${S}.public_wa_list_members WHERE list_id = $1 ORDER BY position LIMIT ${LIST_PAGE} OFFSET $2`, [r.id, (at - 1) * LIST_PAGE]);
+      return { list, members: rows.map((m) => ({ phone: decMaybe(m.phone), name: m.name ? decMaybe(m.name) : null })), page: at, pages, size: LIST_PAGE };
     },
 
     // f = what readList gave; by = {id, name} of who creates it. → {list, sample} or

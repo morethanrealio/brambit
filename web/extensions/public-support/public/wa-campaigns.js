@@ -54,6 +54,12 @@
     return s;
   }
   // A text as the search compares it: no accents, no capitals.
+  // A whole number as people read it: +55 11 99999-0000 for Brazil, +<digits> otherwise.
+  function phoneText(d) {
+    d = String(d || '');
+    var br = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(d);
+    return br ? '+55 ' + br[1] + ' ' + br[2] + '-' + br[3] : (d ? '+' + d : '');
+  }
   function fold(s) { return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
   function input(max) {
     var i = el('input'); i.type = 'text'; if (max) i.maxLength = max;
@@ -257,6 +263,7 @@
         tr.appendChild(el('td', null, when(l.createdAt) + (l.createdBy ? ' · ' + l.createdBy : '')));
         var acts = el('td');
         acts.appendChild(button('btn ghost', t('wa_template_view'), function () {
+          if (ctx.canEdit) { openPeople(l); return; }
           detail.classList.toggle('off');
           if (loaded) return;
           loaded = true;
@@ -283,6 +290,45 @@
       var thead = el('thead'); thead.appendChild(head);
       table.appendChild(thead); table.appendChild(body);
       list.appendChild(table);
+    }
+
+    // An owner or admin opens the list whole, name and number, page by page, in a window over the page.
+    function openPeople(l) {
+      var dialog = el('dialog', 'wa-people'), shown = el('div'), pager = el('div', 'wa-people-pager'), page = 1;
+      dialog.appendChild(el('h3', null, l.name));
+      dialog.appendChild(el('p', 'nota', t('wa_list_counts', { total: count(l.total), invalid: count(l.invalid), repeated: count(l.repeated) })));
+      dialog.appendChild(shown); dialog.appendChild(pager);
+      var close = button('btn ghost', t('wa_list_people_close'), function () { dialog.close(); });
+      dialog.appendChild(close);
+      dialog.addEventListener('close', function () { dialog.remove(); });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      function go(n) {
+        ctx.api({ query: { op: 'list-members' }, body: JSON.stringify({ id: l.id, page: n }) }).then(function (j) {
+          page = j.page;
+          shown.textContent = '';
+          var table = el('table', 'mtable log'), head = el('tr'), body = el('tbody'), thead = el('thead');
+          ['#', t('wa_list_people_name'), t('wa_list_people_phone')].forEach(function (h) { head.appendChild(el('th', null, h)); });
+          (j.members || []).forEach(function (m, i) {
+            var tr = el('tr');
+            tr.appendChild(el('td', null, String((j.page - 1) * j.size + i + 1)));
+            tr.appendChild(el('td', null, m.name || ''));
+            var ph = el('td', null, phoneText(m.phone)); ph.setAttribute('translate', 'no');
+            tr.appendChild(ph);
+            body.appendChild(tr);
+          });
+          thead.appendChild(head); table.appendChild(thead); table.appendChild(body);
+          shown.appendChild(table);
+          pager.textContent = '';
+          if (j.pages > 1) {
+            var prev = button('btn ghost', t('wa_list_people_prev'), function () { go(page - 1); });
+            var next = button('btn ghost', t('wa_list_people_next'), function () { go(page + 1); });
+            prev.disabled = page <= 1; next.disabled = page >= j.pages;
+            pager.appendChild(prev); pager.appendChild(el('span', 'nota', t('wa_list_people_page', { page: count(page), pages: count(j.pages) }))); pager.appendChild(next);
+          }
+        }).catch(function (e) { shown.textContent = ''; shown.appendChild(el('div', 'msg err', errorText(e))); });
+      }
+      go(1);
     }
 
     function drawForm() {
