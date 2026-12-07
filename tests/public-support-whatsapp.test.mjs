@@ -22,6 +22,12 @@ Object.assign(process.env,{WA_PHONE_NUMBER_ID:'synthetic-phone',WA_TOKEN:'synthe
 const payload=messages=>({entry:[{changes:[{value:{metadata:{phone_number_id:'synthetic-phone'},messages}}]}]});
 const DONO='5511000000001',CLIENTE='5511000000002';
 const JPEG=Buffer.from([0xFF,0xD8,0xFF,0xE0,1,2,3,4,5,6,7,8]);
+// A one-page PDF (a blue rectangle), as a diploma sent as a file arrives.
+const PDF=(()=>{const objs=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>'];
+ const st='0 0 1 rg 10 10 100 50 re f';objs.push(`<< /Length ${st.length} >>\nstream\n${st}\nendstream`);
+ let out='%PDF-1.4\n';const off=[];objs.forEach((o,i)=>{off.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`;});
+ const x=out.length;out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+off.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${objs.length+1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+ return Buffer.from(out,'latin1');})();
 let n=0;const msg=(from,text,extra={})=>({id:'publico-'+(++n),from,type:'text',text:{body:text},...extra});
 
 test('WhatsApp: unknown sender goes to public support only when enabled; owner and connection code keep working as before',{timeout:40000,skip:postgresSkipReason()},async t=>{
@@ -34,9 +40,9 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   // routes: the number each message left through and the token it was sent with.
   const through=String(url).match(/\/([^/]+)\/messages$/);
   if(through&&options?.body){const b=JSON.parse(options.body);if(b.type==='text')routes.push([through[1],options.headers.authorization,b.to,b.text.body]);}
-  // Received media: its address, then its bytes (photo-ok is a JPEG, anything else is not an image).
-  if(String(url).includes('/download/'))return {ok:true,arrayBuffer:async()=>Uint8Array.from(String(url).endsWith('/photo-ok')?JPEG:Buffer.from('not an image at all')).buffer};
-  const media=String(url).match(/\/(photo-\w+)$/);
+  // Received media: its address, then its bytes (photo-ok is a JPEG, pdf-ok a PDF, anything else is neither).
+  if(String(url).includes('/download/'))return {ok:true,arrayBuffer:async()=>Uint8Array.from(String(url).endsWith('/photo-ok')?JPEG:String(url).endsWith('/pdf-ok')?PDF:Buffer.from('not an image at all')).buffer};
+  const media=String(url).match(/\/((?:photo|pdf)-\w+)$/);
   if(media)return {ok:true,json:async()=>({url:'https://graph.facebook.com/download/'+media[1],mime_type:'image/jpeg'})};
   const body=JSON.parse(options?.body||'{}');
   if(body.status==='read'){assert.deepEqual(body.typing_indicator,{type:'text'});reads.push([through[1],body.message_id]);}
@@ -111,6 +117,27 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   asked=true;
   reset();await chegar(photo('photo-bad'));
   assert.deepEqual(turnos,[]);assert.match(sent[0].text,/só consigo ler mensagens de texto/);
+  turno=async({mensagem})=>({text:'público: '+mensagem});
+ });
+ await t.test('a PDF where a photo was asked for goes with the turn as its first page in PNG; one not asked for, or not a PDF, is left out',async()=>{
+  let asked=true;
+  turno=async({mensagem,imagens})=>imagens?(asked?{text:'viu: '+mensagem}:{text:null,motivo:'photo_not_requested'}):{text:'público: '+mensagem};
+  const pdf=(id,caption,extra={})=>msg(CLIENTE,null,{type:'document',text:undefined,document:{id,mime_type:'application/pdf',filename:'diploma.pdf',...(caption?{caption}:{}),...extra}});
+  const reset=()=>{sent.length=0;turnos.length=0;};
+  reset();await chegar(pdf('pdf-ok'));
+  assert.equal(turnos.length,1);assert.equal(turnos[0].imagens.length,1);assert.equal(turnos[0].imagens[0].mimeType,'image/png');
+  assert.equal(Buffer.from(turnos[0].imagens[0].data,'base64').subarray(1,4).toString(),'PNG');
+  assert.match(turnos[0].mensagem,/enviou um arquivo/);assert.match(sent[0].text,/^viu: /);
+  reset();await chegar(pdf('pdf-ok','meu diploma',{mime_type:'application/octet-stream'}));
+  assert.deepEqual(turnos.map(x=>[x.mensagem,!!x.imagens]),[['meu diploma',true]]);
+  reset();await chegar(pdf('pdf-bad'));
+  assert.deepEqual(turnos,[]);assert.match(sent[0].text,/só consigo ler mensagens de texto/);
+  reset();await chegar(msg(CLIENTE,null,{type:'document',text:undefined,document:{id:'pdf-ok',mime_type:'text/plain',filename:'nota.txt'}}));
+  assert.deepEqual(turnos,[]);assert.match(sent[0].text,/só consigo ler mensagens de texto/);
+  asked=false;
+  reset();await together(()=>chegar(msg(CLIENTE,'segue'),pdf('pdf-ok')));
+  assert.deepEqual(turnos.map(x=>[x.mensagem,!!x.imagens]),[['segue',true],['segue',false]]);
+  assert.deepEqual(sent.map(x=>x.text),['público: segue']);
   turno=async({mensagem})=>({text:'público: '+mensagem});
  });
  await t.test('plugin outputs: text, image, link button and template, in order; data only as its reserve',async()=>{
