@@ -621,6 +621,23 @@ async function publicPhoto(mediaId) {
   } catch (e) { console.error('[whatsapp] public support photo:', e?.code || e?.name || 'error'); return null; }
 }
 
+// A PDF sent to public support where a photo was asked for (a diploma is often a PDF): its
+// first page, drawn as a PNG, goes to the model as the photo would, under the same request
+// and the same caps. null when it is not a PDF or can't be drawn.
+const PUBLIC_PDF_MAX = 10 * 1024 * 1024;
+export const isPublicPdf = (m) => m?.type === 'document'
+  && (/^application\/pdf\b/i.test(m.document?.mime_type || '') || /\.pdf$/i.test(m.document?.filename || ''));
+async function publicPdfPage(mediaId) {
+  try {
+    const { buffer } = await downloadMedia(mediaId);
+    if (buffer.length > PUBLIC_PDF_MAX || buffer.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+    const { renderPdfPagesToPng } = await import('./pdf.mjs');
+    const png = (await renderPdfPagesToPng(buffer, { pages: 1, width: 1600 })).imagens[0]?.png;
+    return png?.length && png.length <= PUBLIC_IMAGE_MAX && sniffImagem(png)?.mime === 'image/png'
+      ? { mimeType: 'image/png', data: png.toString('base64') } : null;
+  } catch (e) { console.error('[whatsapp] public support pdf:', e?.code || e?.name || 'error'); return null; }
+}
+
 // Native interactive list: the user taps the name to switch assistants.
 async function sendAgentList(to, agents, header) {
   const rows = agents.slice(0, 10).map((a) => ({
@@ -882,11 +899,14 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       try{
         const mensagem=b.msgs.filter(m=>m.type==='text').map(m=>(m.text?.body||'').trim()).filter(Boolean).join('\n');
         if(mensagem||b.msgs.some(m=>m.type!=='text'&&m.type!=='reaction')){
-          const photoMsg=b.msgs.find(m=>m.type==='image');
-          const photo=photoMsg?await via(()=>publicPhoto(photoMsg.image?.id)):null;
+          // The first photo of the batch; with none, the first PDF (its first page as the photo).
+          const photoMsg=b.msgs.find(m=>m.type==='image')||b.msgs.find(isPublicPdf);
+          const isPdf=photoMsg?.type==='document';
+          const photo=photoMsg?await via(()=>isPdf?publicPdfPage(photoMsg.document?.id):publicPhoto(photoMsg.image?.id)):null;
           let r=null;
           if(photo){
-            const withPhoto=[mensagem,(photoMsg.image?.caption||'').trim()].filter(Boolean).join('\n')||notaMidiaSemTexto({images:1});
+            const caption=((isPdf?photoMsg.document?.caption:photoMsg.image?.caption)||'').trim();
+            const withPhoto=[mensagem,caption].filter(Boolean).join('\n')||notaMidiaSemTexto(isPdf?{files:1}:{images:1});
             r=await turno({mensagem:withPhoto,imagens:[photo]});
             if(r?.motivo==='photo_not_requested')r=null;
           }

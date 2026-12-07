@@ -108,7 +108,7 @@ test('wa campaigns: without the live switch only the assistant\'s test contacts 
   await db.query('UPDATE mtr_harness.public_agents SET test_contacts = $2 WHERE agent_id = $1', [agent, encMaybe(JSON.stringify(['tester@example.com', ANA_AT_META]))]);
   const templateId = await template(), listId = await list(`name;phone\nANA SOUZA;${ANA}\nBea;${BEA}\nCaio;${CAIO}\n`);
 
-  const preview = (await ask('GET', 'campaign-preview', undefined, { query: { template: templateId, list: listId } })).body;
+  const preview = (await ask('GET', 'campaign-preview', undefined, { query: { template: 'wa-campaigns', waTemplate: templateId, list: listId } })).body;
   assert.deepEqual([preview.live, preview.test, preview.stopped, preview.named, preview.list.total, preview.template.variables], [false, 1, 0, 3, 3, [1, 2]]);
 
   const made = await create(templateId, listId);
@@ -128,7 +128,7 @@ test('wa campaigns: live, each number gets it once; who asked to stop and a numb
   // Ana asked to stop, under the number as Meta writes it. Bea is in the list twice, with and without the ninth digit.
   await store.parar((await store.contato(agent, 'whatsapp', ANA_AT_META)).id, true);
   const templateId = await template(), listId = await list(`name;phone\nAna;${ANA}\nBEA LIMA;${BEA}\nBea;552187654321\n4 Friends;${CAIO}\nDuda;${DUDA}\n`);
-  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: templateId, list: listId } })).body.stopped, 1);
+  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: 'wa-campaigns', waTemplate: templateId, list: listId } })).body.stopped, 1);
   const id = (await create(templateId, listId)).body.campaign.id;
 
   // One row a round: after two rounds the rest is still queued, and a pause holds it there.
@@ -239,8 +239,8 @@ test('wa campaigns: a campaign needs an approved template, a list with numbers, 
   status.value = 'PENDING';
   const pending = await template();
   assert.equal((await create(pending, listId)).body.error, 'template_not_approved');
-  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: pending, list: listId } })).body.error, 'template_not_approved');
-  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: 'x', list: listId } })).status, 400);
+  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: 'wa-campaigns', waTemplate: pending, list: listId } })).body.error, 'template_not_approved');
+  assert.equal((await ask('GET', 'campaign-preview', undefined, { query: { template: 'wa-campaigns', waTemplate: 'x', list: listId } })).status, 400);
 
   assert.equal((await create(templateId, listId, { name: 'May offer' })).body.campaign.name, 'May offer');
   assert.equal((await ask('POST', 'campaign-cancel', { id: (await ask('GET', 'campaigns')).body.campaigns[0].id })).body.ok, true);
@@ -265,7 +265,7 @@ test('wa campaigns: a campaign leaves through the extra number the form says, of
   // The form: the numbers that can send the installation's templates (not the other account's, not another assistant's), and each source's.
   assert.deepEqual((await ask('GET', 'campaign-senders')).body, { numbers: [{ id: shop, label: 'Shop' }, { id: kiosk, label: 'Kiosk' }], sources: { north: shop } });
   assert.deepEqual((await ask('GET', 'campaign-senders', undefined, { agentId: other })).body, { numbers: [{ id: theirs, label: 'Theirs' }], sources: {} });
-  const preview = async (query) => { const r = await ask('GET', 'campaign-preview', undefined, { query: { template: templateId, list: fromNorth, ...query } }); return r.body.error ?? r.body.number; };
+  const preview = async (query) => { const r = await ask('GET', 'campaign-preview', undefined, { query: { template: 'wa-campaigns', waTemplate: templateId, list: fromNorth, ...query } }); return r.body.error ?? r.body.number; };
   assert.deepEqual([await preview({}), await preview({ number: shop }), await preview({ number: abroad }), await preview({ number: theirs }), await preview({ number: 'x' })],
     [null, { id: shop, label: 'Shop' }, 'number_account', 'number_invalid', 'bad_request']);
   assert.deepEqual([(await create(templateId, fromNorth, { numberId: abroad })).body.error, (await create(templateId, fromNorth, { numberId: theirs })).body.error,
