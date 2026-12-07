@@ -565,7 +565,7 @@
         clear();
         if (!f.name) return fail(t('wa_campaign_error_name_invalid'));
         if (f.variables.some(function (v) { return !v.value; })) return fail(t('wa_campaign_error_variables_invalid'));
-        var query = { op: 'campaign-preview', template: f.templateId, list: f.listId };
+        var query = { op: 'campaign-preview', waTemplate: f.templateId, list: f.listId };
         if (f.numberId) query.number = f.numberId;
         ctx.api({ query: query }).then(function (p) { drawReview(f, p); }).catch(function (e) { fail(errorText(e)); });
       }));
