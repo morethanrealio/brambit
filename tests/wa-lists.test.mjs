@@ -9,7 +9,7 @@ process.env.VAULT_KEY = randomBytes(32).toString('base64');
 const { decMaybe } = await import('../web/vault.mjs');
 const { createPublicoStore, chaveDoContato } = await import('../web/extensions/public-support/public-support.mjs');
 const { createWaTemplates, createMetaTemplates, readTemplate } = await import('../web/extensions/public-support/wa-templates.mjs');
-const { waListsSchema, createWaLists, readList, normalizePhone, maskPhone, parseTable, readRows, LIST_SAMPLE, LIST_PAGE } = await import('../web/extensions/public-support/wa-lists.mjs');
+const { waListsSchema, createWaLists, readList, readChoice, normalizePhone, maskPhone, parseTable, readRows, LIST_SAMPLE, LIST_PAGE } = await import('../web/extensions/public-support/wa-lists.mjs');
 const { waPanelApi } = await import('../web/extensions/public-support/wa-panel.mjs');
 
 const SHEET = '﻿Name;Mobile;City\r\n"Souza; Ana";+55 (11) 98765-4321;São Paulo\r\nBea;5521987654321;Rio\r\n\r\nCarla;not a number;Recife\r\nAna S.;55 11 98765-4321;São Paulo\r\nBea;5521987654321;Rio\r\n';
@@ -33,8 +33,8 @@ async function setup(t, { hooks } = {}) {
   await db.exec(waListsSchema('mtr_harness')); await db.exec(waListsSchema('mtr_harness'));
   const quiet = { error() {}, warn() {} };
   const api = waPanelApi({ templates: createWaTemplates(pool, { meta: createMetaTemplates({ token: () => '', account: () => '' }), log: quiet }), readTemplate,
-    lists: createWaLists(pool, { hooks, log: quiet }), readList });
-  const ask = (method, op, body, { agentId = agent, id } = {}) => api({ method, query: new URLSearchParams({ op, ...(id ? { id } : {}) }),
+    lists: createWaLists(pool, { hooks, log: quiet }), readList, readChoice });
+  const ask = (method, op, body, { agentId = agent, id, q } = {}) => api({ method, query: new URLSearchParams({ op, ...(id ? { id } : {}), ...(q != null ? { q } : {}) }),
     body: body === undefined ? null : Buffer.from(JSON.stringify(body)), agentId, language: 'en', user: { id: owner, name: 'Olga' } });
   return { db, agent, other, ask };
 }
@@ -90,7 +90,7 @@ test('wa lists: an uploaded list is stored encrypted, shown as counts and masked
   const one = await ask('GET', 'list', undefined, { id });
   assert.deepEqual(one.body.sample, made.body.sample);
   for (const answer of [made, listed, one]) assert.ok(!/98765|Bea/.test(JSON.stringify(answer.body)));
-  assert.deepEqual((await ask('GET', 'list-sources')).body, { sources: [], localNumbers: false });
+  assert.deepEqual((await ask('GET', 'list-sources')).body, { sources: [], localNumbers: false, counts: false });
 
   // The same name again, whatever the case, is refused; a file with no number leaves nothing behind.
   assert.deepEqual([(await ask('POST', 'list-create', { name: 'MAY OFFER', source: 'upload', text: SHEET })).status, (await ask('POST', 'list-create', { name: 'may offer', source: 'upload', text: SHEET })).body.error], [409, 'name_taken']);
@@ -145,7 +145,7 @@ test('wa lists: a list from the plugin takes the segments chosen, and its market
     phone: ({ value }) => { const d = String(value).replace(/\D/g, ''); return d.length === 11 ? '55' + d : null; },
   };
   const { agent, ask } = await setup(t, { hooks });
-  assert.deepEqual((await ask('GET', 'list-sources')).body, { localNumbers: true,
+  assert.deepEqual((await ask('GET', 'list-sources')).body, { localNumbers: true, counts: false,
     sources: [{ id: 'crm', label: 'Customers (en)', segments: [{ id: 'pro', label: 'Professionals', count: 2 }, { id: 'home', label: 'Home use', count: null }] }] });
 
   const made = await ask('POST', 'list-create', { name: 'Pros', source: 'crm', segments: ['pro', 'home'] });
@@ -196,4 +196,48 @@ test('wa lists: a source\'s filters reach the plugin only as it declared them, a
     assert.deepEqual([refused.status, refused.body.error, asked.length], [400, 'filter_invalid', 2], JSON.stringify(filters));
   }
   assert.equal((await create('Plain', { idle: 90 }, 'plain')).body.error, 'filter_invalid', 'a source without filters takes none');
+});
+
+test('wa lists: the form asks how many its choices take, a GET checked as a list is, and only what the source declares comes back', async (t) => {
+  const asked = [];
+  let answer = { total: 41, segments: { pro: 41, home: 16, ghost: 9 }, options: { status: { active: 41, idle: -1, nope: 3 }, idle: { 1: 2 } } };
+  const hooks = {
+    sources: async () => [{ id: 'crm', label: 'Customers', segments: [{ id: 'pro', label: 'Professionals', count: 53 }, { id: 'home', label: 'Home care' }], filters: [
+      { id: 'status', label: 'Status', kind: 'options', options: [{ id: 'active', label: 'Active' }, { id: 'idle', label: 'Idle' }] },
+      { id: 'idle', label: 'Days without buying', kind: 'number', min: 1, max: 730 }] }],
+    recipients: async () => [],
+    count: async (q) => { asked.push(q); if (answer instanceof Error) throw answer; return answer; },
+  };
+  const { ask } = await setup(t, { hooks });
+  assert.equal((await ask('GET', 'list-sources')).body.counts, true);
+  const count = (choice) => ask('GET', 'list-count', undefined, { q: JSON.stringify(choice) });
+
+  const got = await count({ source: 'crm', segments: ['pro', 'pro'], filters: { status: ['active'] } });
+  assert.equal(got.status, undefined);
+  // Unknown ids and counts that are not whole numbers are dropped.
+  assert.deepEqual(got.body, { total: 41, segments: { pro: 41, home: 16 }, options: { status: { active: 41 } } });
+  assert.deepEqual(asked, [{ agentId: asked[0].agentId, source: 'crm', segments: ['pro'], filters: { status: ['active'] } }]);
+  // No segment yet: the plugin is still asked (the boxes' counts follow the filters).
+  assert.equal((await count({ source: 'crm', segments: [] })).status, undefined);
+  assert.deepEqual(asked.at(-1).segments, []);
+
+  // A choice the source does not take is refused before the plugin is asked.
+  for (const choice of [{ source: 'crm', segments: ['vip'] }, { source: 'upload', segments: [] }, { source: 'crm', segments: ['pro'], filters: { idle: 0 } },
+    { source: 'crm', segments: ['pro'], filters: { other: 1 } }]) assert.equal((await count(choice)).status, 400, JSON.stringify(choice));
+  assert.equal((await ask('GET', 'list-count', undefined, { q: 'not json' })).status, 400);
+  assert.equal((await ask('GET', 'list-count', undefined, { q: JSON.stringify({ source: 'crm', segments: ['pro'], pad: 'x'.repeat(9000) }) })).body.error, 'bad_request');
+  assert.equal(asked.length, 2);
+
+  // A plugin that fails, or answers garbage, leaves the form with the sources' counts.
+  for (const bad of [new Error('down'), null, 'x']) {
+    answer = bad;
+    assert.deepEqual((await count({ source: 'crm', segments: ['pro'] })).body, { error: 'count_unavailable' });
+  }
+});
+
+test('wa lists: without the plugin\'s count hook the form says so and list-count answers nothing', async (t) => {
+  const { ask } = await setup(t, { hooks: { sources: async () => [{ id: 'crm', label: 'Customers', segments: [{ id: 'pro', label: 'Pro' }] }], recipients: async () => [] } });
+  assert.equal((await ask('GET', 'list-sources')).body.counts, false);
+  assert.equal((await ask('GET', 'list-count', undefined, { q: JSON.stringify({ source: 'crm', segments: ['pro'] }) })).status, 409);
+  assert.deepEqual(readChoice({ source: 'crm', segments: ['a', 'a'] }).choice, { source: 'crm', segments: ['a'], filters: {} });
 });

@@ -14,6 +14,12 @@
 //      {id, label, kind: 'number', min?, max?}                       value: a whole number
 //      {id, label, kind: 'dates'}                                    value: {from, to} (YYYY-MM-DD)
 //   waListRecipients({agentId, source, segments: [id], filters: {id: value}}) → [{phone, name?}]
+//   waListCount({agentId, source, segments: [id], filters: {id: value}}) → {total?, segments?: {id: n},
+//    options?: {filterId: {optionId: n}}}: how many people the form's choices take now, while
+//    the owner fills it in (optional; without it the form shows the sources' counts). segments
+//    may be empty. Each count follows the other choices: a segment's, the filters filled in; an
+//    option's, the segments picked and the other filters. Only the screen asks, many times, so
+//    it answers from what the plugin already has in memory.
 //   waListPhone({agentId, value}) → the number as international digits, or null when it
 //    is not one: how a number is written in the plugin's market (without the country
 //    code, say). Without it a number must come with the country code. It is called once
@@ -169,6 +175,23 @@ function filterValue(filter, v) {
   return isDay(v?.from) && isDay(v?.to) && v.from <= v.to ? { value: { from: v.from, to: v.to }, said: `${v.from}..${v.to}` } : null;
 }
 
+// The form's choices so far, for a count → {source, segments, filters} or {error}. Segments may be none.
+export function readChoice(b = {}) {
+  if (!SOURCE_ID.test(String(b.source ?? '')) || b.source === UPLOAD || !Array.isArray(b.segments) || b.segments.length > LIST_SEGMENTS_MAX
+    || !b.segments.every((s) => typeof s === 'string' && s.length <= 80)) return { error: 'source_invalid' };
+  const filters = b.filters ?? {};
+  if (typeof filters !== 'object' || Array.isArray(filters) || Object.keys(filters).length > LIST_FILTERS_MAX) return { error: 'filter_invalid' };
+  return { choice: { source: b.source, segments: [...new Set(b.segments)], filters } };
+}
+
+const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
+// A count hook's {id: n} for the ids the form shows, only the whole numbers.
+const counts = (raw, ids) => {
+  const out = {};
+  if (raw && typeof raw === 'object') for (const id of ids) if (Object.hasOwn(raw, id) && count(raw[id]) !== null) out[id] = raw[id];
+  return out;
+};
+
 // What the form sent → {list: {name, source, text} or {name, source, segments, filters?}} or {error}.
 export function readList(b = {}) {
   const name = text(b.name, LIST_NAME_MAX + 1);
@@ -185,7 +208,7 @@ const COLUMNS = 'id, name, source, source_label, total, invalid, repeated, creat
 const view = (r) => ({ id: r.id, name: r.name, source: r.source, sourceLabel: r.source_label ?? null, total: r.total, invalid: r.invalid, repeated: r.repeated,
   createdBy: r.created_by_name ?? null, createdAt: new Date(r.created_at).toISOString() });
 
-// hooks = {sources, recipients, phone}: the plugin's three hooks above, each optional.
+// hooks = {sources, recipients, count, phone}: the plugin's hooks above, each optional.
 export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = console } = {}) {
   // The plugin's sources as the form shows them: only the well-formed ones, each with a
   // segment, and with its filters when it has any.
@@ -203,13 +226,9 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
     return out.slice(0, LIST_SOURCES_MAX);
   }
 
-  // Who the list takes → {entries, invalid, repeated, label} or {error}. The label says the
-  // segments and the filters it was made with.
-  async function recipients(agentId, f, language) {
-    if (f.source === UPLOAD) {
-      const phoneOf = typeof hooks.phone === 'function' ? (value) => normalizePhone(hooks.phone({ agentId, value })) : normalizePhone;
-      return { ...readRows(parseTable(f.text), phoneOf), label: null };
-    }
+  // A source's segments and filters as the form chose them, checked against what the
+  // source declares → {source, chosen, filters, said} or {error}.
+  async function choose(agentId, f, language) {
     const source = (await sources(agentId, language)).find((s) => s.id === f.source);
     const chosen = source ? f.segments.map((id) => source.segments.find((g) => g.id === id)) : [];
     if (!source || chosen.some((g) => !g)) return { error: 'source_invalid' };
@@ -220,6 +239,19 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
       if (!read) return { error: 'filter_invalid' };
       filters[filter.id] = read.value; said.push(`${filter.label}: ${read.said}`);
     }
+    return { source, chosen, filters, said };
+  }
+
+  // Who the list takes → {entries, invalid, repeated, label} or {error}. The label says the
+  // segments and the filters it was made with.
+  async function recipients(agentId, f, language) {
+    if (f.source === UPLOAD) {
+      const phoneOf = typeof hooks.phone === 'function' ? (value) => normalizePhone(hooks.phone({ agentId, value })) : normalizePhone;
+      return { ...readRows(parseTable(f.text), phoneOf), label: null };
+    }
+    const c = await choose(agentId, f, language);
+    if (c.error) return c;
+    const { source, chosen, filters, said } = c;
     const people = await hooks.recipients({ agentId, source: source.id, segments: chosen.map((g) => g.id), filters });
     if (!Array.isArray(people)) throw new Error('recipients: not a list');
     return { ...gather(people.map((p) => [normalizePhone(p?.phone), p?.name])),
@@ -233,6 +265,29 @@ export function createWaLists(pool, { S = 'mtr_harness', hooks = {}, log = conso
 
   return {
     sources,
+    // Whether the form can show its counts as the owner picks (the plugin answers them).
+    counts: () => typeof hooks.count === 'function',
+
+    // c = what readChoice gave → {total, segments: {id: n}, options: {filterId: {optionId: n}}},
+    // {error} for a choice the source does not take, or null without the hook or when it fails.
+    // Only ids the source declares come back, and only whole counts.
+    async count(agentId, c, language) {
+      if (typeof hooks.count !== 'function') return null;
+      const got = await choose(agentId, c, language);
+      if (got.error) return got;
+      let raw;
+      try { raw = await hooks.count({ agentId, source: got.source.id, segments: got.chosen.map((g) => g.id), filters: got.filters }); }
+      catch (e) { log.error?.('[wa-lists] count:', e?.message ?? e); return null; }
+      if (!raw || typeof raw !== 'object') return null;
+      const options = {};
+      for (const f of got.source.filters ?? []) {
+        if (f.kind !== 'options') continue;
+        const n = counts(raw.options?.[f.id], f.options.map((o) => o.id));
+        if (Object.keys(n).length) options[f.id] = n;
+      }
+      return { total: count(raw.total), segments: counts(raw.segments, got.source.segments.map((g) => g.id)), options };
+    },
+
     // Whether an uploaded number may come without the country code (the plugin reads it).
     localNumbers: () => typeof hooks.phone === 'function',
 

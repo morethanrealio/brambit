@@ -27,7 +27,7 @@ import { createTestContactsStore } from './public-support-test-contacts.mjs';
 import { createHandoffStore } from './public-support-handoff.mjs';
 import { panelSchema, createPanelStore } from './public-support-panel.mjs';
 import { waTemplatesSchema, createWaTemplates, readTemplate } from './wa-templates.mjs';
-import { waListsSchema, createWaLists, readList } from './wa-lists.mjs';
+import { waListsSchema, createWaLists, readList, readChoice } from './wa-lists.mjs';
 import { waCampaignsSchema, createWaCampaigns, readCampaign, CAMPAIGN_TICK_MS } from './wa-campaigns.mjs';
 import { waPanelApi, waPanelCatalog, withCoreTemplates } from './wa-panel.mjs';
 import { waNumbersSchema, createWaNumbers, readNumber } from './wa-numbers.mjs';
@@ -95,7 +95,7 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
   // The panel's WhatsApp item (wa-panel.mjs) is the core's own template, for the number's
   // assistant; a plugin catalog that fails leaves it standing.
   const waTemplates = createWaTemplates(pool, { S, log });
-  const waLists = createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, phone: ganchos?.waListPhone } });
+  const waLists = createWaLists(pool, { S, log, hooks: { sources: ganchos?.waListSources, recipients: ganchos?.waListRecipients, count: ganchos?.waListCount, phone: ganchos?.waListPhone } });
   const waNumbers = createWaNumbers(pool, { S, log, ...(numbersRefreshMs === undefined ? {} : { refreshMs: numbersRefreshMs }) });
   const sendTemplate = (to, template, from) => withWaNumber(from, () => sendWhatsAppTemplate(to, null, template));
   const waCampaigns = createWaCampaigns(pool, { S, log, templates: waTemplates, lists: waLists, enabled: waEnabled, agentOfNumber: agenteDoNumero, numbers: waNumbers, send: sendTemplate });
@@ -114,7 +114,7 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
     const [c, a] = await Promise.all([waCampaigns.lastNote(agentId, phone), waAutomations.lastNote(agentId, phone)]);
     return (!a || (c && c.sentAt >= a.sentAt) ? c : a)?.text ?? null;
   };
-  const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, campaigns: waCampaigns, readCampaign, numbers: waNumbers, readNumber,
+  const waApi = waPanelApi({ templates: waTemplates, readTemplate, lists: waLists, readList, readChoice, campaigns: waCampaigns, readCampaign, numbers: waNumbers, readNumber,
     automations: waAutomations, readAutomation });
   const panelCatalog = () => {
     const i18n = productI18n();
