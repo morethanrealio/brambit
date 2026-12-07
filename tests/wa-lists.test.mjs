@@ -9,7 +9,7 @@ process.env.VAULT_KEY = randomBytes(32).toString('base64');
 const { decMaybe } = await import('../web/vault.mjs');
 const { createPublicoStore, chaveDoContato } = await import('../web/extensions/public-support/public-support.mjs');
 const { createWaTemplates, createMetaTemplates, readTemplate } = await import('../web/extensions/public-support/wa-templates.mjs');
-const { waListsSchema, createWaLists, readList, normalizePhone, maskPhone, parseTable, readRows, LIST_SAMPLE } = await import('../web/extensions/public-support/wa-lists.mjs');
+const { waListsSchema, createWaLists, readList, normalizePhone, maskPhone, parseTable, readRows, LIST_SAMPLE, LIST_PAGE } = await import('../web/extensions/public-support/wa-lists.mjs');
 const { waPanelApi } = await import('../web/extensions/public-support/wa-panel.mjs');
 
 const SHEET = '﻿Name;Mobile;City\r\n"Souza; Ana";+55 (11) 98765-4321;São Paulo\r\nBea;5521987654321;Rio\r\n\r\nCarla;not a number;Recife\r\nAna S.;55 11 98765-4321;São Paulo\r\nBea;5521987654321;Rio\r\n';
@@ -110,6 +110,16 @@ test('wa lists: an uploaded list is stored encrypted, shown as counts and masked
   const big = await ask('POST', 'list-create', { name: 'Long', source: 'upload', text: long });
   assert.deepEqual([big.body.list.total, big.body.sample.length], [2500, LIST_SAMPLE]);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM mtr_harness.public_wa_list_members WHERE list_id = $1', [big.body.list.id])).rows[0].n, 2500);
+
+  // The list's window gets the people whole, a page at a time, in the list's order; only through the POST (owner or admin, logged).
+  const people = await ask('POST', 'list-members', { id });
+  assert.deepEqual([people.body.members, people.body.page, people.body.pages], [[{ phone: '5511987654321', name: null }, { phone: '5521987654321', name: 'Bea' }], 1, 1]);
+  const second = await ask('POST', 'list-members', { id: big.body.list.id, page: 2 });
+  assert.deepEqual([second.body.members.length, second.body.members[0].phone, second.body.pages, second.body.size], [LIST_PAGE, `55119${10000000 + LIST_PAGE}`, Math.ceil(2500 / LIST_PAGE), LIST_PAGE]);
+  assert.equal((await ask('POST', 'list-members', { id: big.body.list.id, page: 999 })).body.page, Math.ceil(2500 / LIST_PAGE));
+  assert.equal((await ask('POST', 'list-members', { id }, { agentId: other })).status, 404);
+  assert.equal((await ask('POST', 'list-members', { id: 'x' })).status, 400);
+  assert.equal((await ask('GET', 'list-members', undefined, { id })).status, 404);
 
   // Deleting takes the numbers away for good and frees the name.
   assert.equal((await ask('POST', 'list-delete', { id })).body.ok, true);
