@@ -1427,6 +1427,7 @@
     "wa_list_field_segments": "A quién incluir",
     "wa_list_segment_count": "{label} ({count})",
     "wa_list_filters_help": "Los filtros son opcionales. Cada uno que completas reduce la lista, y se aplican juntos.",
+    "wa_list_count_total": "Personas en esta lista: {count}",
     "wa_list_filter_from": "{filter}: primer día",
     "wa_list_filter_to": "{filter}: último día",
     "wa_list_filter_search": "Buscar",

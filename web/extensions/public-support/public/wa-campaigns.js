@@ -16,6 +16,8 @@
   var UPLOAD = 'upload';
   // A filter with more options than this shows a search over them.
   var OPTIONS_SEARCH_FROM = 12;
+  // How long the list form waits after a click before asking how many it takes.
+  var COUNT_WAIT_MS = 400;
   var CAMPAIGN_ERRORS = ['name_invalid', 'template_invalid', 'list_invalid', 'variables_invalid', 'template_not_approved', 'name_taken', 'campaign_active', 'too_many', 'campaign_state',
     'number_invalid', 'number_account'];
   var CAMPAIGN_STATUSES = ['running', 'paused', 'done', 'cancelled'];
@@ -345,16 +347,19 @@
       formBox.appendChild(row);
       var pick = el('div'); formBox.appendChild(pick);
       var file = null, boxes = [], filters = [];
+      // c.show(n) writes the box's count again (null = none).
       var check = function (parent, g) {
-        var l = el('label', 'check'), c = el('input');
+        var l = el('label', 'check'), c = el('input'), label = document.createTextNode('');
         c.type = 'checkbox'; c.value = g.id;
-        l.appendChild(c);
-        l.appendChild(document.createTextNode(g.count == null ? g.label : t('wa_list_segment_count', { label: g.label, count: count(g.count) })));
+        c.show = function (n) { label.textContent = n == null ? g.label : t('wa_list_segment_count', { label: g.label, count: count(n) }); };
+        c.show(g.count);
+        l.appendChild(c); l.appendChild(label);
         parent.appendChild(l);
         return c;
       };
-      // One of the source's filters on the form → how to read what was filled in:
-      // undefined when left empty, null when it is not a value the filter takes.
+      // One of the source's filters on the form → {id, read, marks?}: read() gives what was
+      // filled in, undefined when left empty, null when it is not a value the filter takes;
+      // marks are an options filter's boxes.
       var drawFilter = function (f) {
         if (f.kind === 'options') {
           pick.appendChild(el('label', null, f.label));
@@ -372,16 +377,16 @@
             pick.appendChild(find);
           }
           pick.appendChild(many);
-          return function () { var ids = marks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); return ids.length ? ids : undefined; };
+          return { id: f.id, marks: marks, read: function () { var ids = marks.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); return ids.length ? ids : undefined; } };
         }
         if (f.kind === 'number') {
           var n = el('input'); n.type = 'number'; n.min = f.min; n.max = f.max; n.step = 1; n.inputMode = 'numeric';
           field(pick, f.label, n);
-          return function () {
+          return { id: f.id, read: function () {
             if (!n.value.trim()) return n.validity && n.validity.badInput ? null : undefined;
             var v = Number(n.value);
             return Math.floor(v) === v && v >= f.min && v <= f.max ? v : null;
-          };
+          } };
         }
         pick.appendChild(el('label', null, f.label));
         var days = el('div', 'row'), from = el('input'), to = el('input');
@@ -389,14 +394,38 @@
         from.setAttribute('aria-label', t('wa_list_filter_from', { filter: f.label })); to.setAttribute('aria-label', t('wa_list_filter_to', { filter: f.label }));
         [from, to].forEach(function (d) { var c = el('div'); c.appendChild(d); days.appendChild(c); });
         pick.appendChild(days);
-        return function () {
+        return { id: f.id, read: function () {
           if (!from.value && !to.value) return undefined;
           return from.value && to.value && from.value <= to.value ? { from: from.value, to: to.value } : null;
-        };
+        } };
       };
+      // How many the choices take, asked again a moment after each change (only when the plugin
+      // answers counts): the line above the button, and each box's own count. A filter not
+      // filled in well yet is left out; an answer that comes after a newer question is dropped.
+      var total = el('p', 'msg'), asked = 0, wait = null, sourceNow = null;
+      var recount = function () {
+        clearTimeout(wait);
+        if (!state.counts || !sourceNow) { total.textContent = ''; return; }
+        wait = setTimeout(function () {
+          var s = sourceNow, n = ++asked, chosen = {};
+          var segments = boxes.filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+          filters.forEach(function (f) { var v = f.read(); if (v != null) chosen[f.id] = v; });
+          ctx.api({ query: { op: 'list-count', q: JSON.stringify({ source: s.id, segments: segments, filters: chosen }) } }).then(function (j) {
+            if (n !== asked || s !== sourceNow) return;
+            boxes.forEach(function (c) { if (j.segments && j.segments[c.value] != null) c.show(j.segments[c.value]); });
+            filters.forEach(function (f) {
+              var got = (j.options && j.options[f.id]) || {};
+              (f.marks || []).forEach(function (c) { if (got[c.value] != null) c.show(got[c.value]); });
+            });
+            total.textContent = segments.length && j.total != null ? t('wa_list_count_total', { count: count(j.total) }) : '';
+          }).catch(function () { if (n === asked) total.textContent = ''; });
+        }, COUNT_WAIT_MS);
+      };
+      pick.addEventListener('change', function (e) { if (e.target.type !== 'text') recount(); });
       var drawSource = function () {
         pick.textContent = ''; file = null; boxes = []; filters = [];
         var s = state.sources.filter(function (x) { return x.id === source.value; })[0];
+        sourceNow = s || null; recount();
         if (!s) {
           file = el('input'); file.type = 'file'; file.accept = '.csv,.txt,text/csv,text/plain';
           field(pick, t('wa_list_field_file'), file);
@@ -407,7 +436,8 @@
         s.segments.forEach(function (g) { boxes.push(check(pick, g)); });
         if (!(s.filters || []).length) return;
         pick.appendChild(el('p', 'nota', t('wa_list_filters_help')));
-        filters = s.filters.map(function (f) { return { id: f.id, read: drawFilter(f) }; });
+        filters = s.filters.map(drawFilter);
+        recount();
       };
       source.addEventListener('change', drawSource);
       var acts = el('div', 'acoes'), msg = el('div', 'msg');
@@ -430,7 +460,7 @@
           }).catch(function (e) { fail(errorText(e)); });
       });
       acts.appendChild(send);
-      formBox.appendChild(acts); formBox.appendChild(msg);
+      formBox.appendChild(total); formBox.appendChild(acts); formBox.appendChild(msg);
       drawSource();
     }
 
@@ -443,7 +473,7 @@
     }
     list.appendChild(el('div', 'msg', t('wa_loading')));
     // The plugin's sources may take a moment (its own records): the form waits for them, the list does not.
-    ctx.api({ query: { op: 'list-sources' } }).then(function (j) { state.sources = j.sources || []; state.localNumbers = !!j.localNumbers; }).catch(function () {})
+    ctx.api({ query: { op: 'list-sources' } }).then(function (j) { state.sources = j.sources || []; state.localNumbers = !!j.localNumbers; state.counts = !!j.counts; }).catch(function () {})
       .then(load).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
   }
 
@@ -677,7 +707,8 @@
     }).catch(function () { list.textContent = ''; list.appendChild(el('div', 'msg err', t('wa_error_generic'))); });
     campaignsTimer = setInterval(function () {
       if (!box.isConnected) { clearInterval(campaignsTimer); return; }
-      if (box.offsetParent !== null && state.campaigns.some(function (c) { return c.status === 'running'; })) refresh();
+      // Whenever the tab is on screen: what was delivered and read comes in while no campaign runs too.
+      if (box.offsetParent !== null && !document.hidden) refresh();
     }, CAMPAIGN_POLL_MS);
   }
 

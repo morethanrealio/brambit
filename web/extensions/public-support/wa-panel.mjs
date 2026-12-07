@@ -13,16 +13,18 @@ export const WA_PANEL_TEMPLATE = 'wa-campaigns';
 const SCRIPT = '/wa-campaigns.js';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const CHOICE_MAX = 8192; // a list form's choices, as list-count gets them
 const json = (body) => { try { const j = JSON.parse(body?.toString('utf8') || '{}'); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch { return null; } };
 const bad = (error, extra = {}) => ({ status: 400, body: { error, ...extra } });
 
 // templates = createWaTemplates(); readTemplate from wa-templates.mjs; lists =
-// createWaLists() and readList from wa-lists.mjs (without them, no list requests);
+// createWaLists() and readList from wa-lists.mjs (without them, no list requests), readChoice
+// from there for the form's counts;
 // campaigns = createWaCampaigns() and readCampaign from wa-campaigns.mjs (the same);
 // numbers = createWaNumbers() and readNumber from wa-numbers.mjs (the same);
 // automations = createWaAutomations() and readAutomation from wa-automations.mjs (the same).
 // → api(ctx) as a panel template's (see TEMPLATE_API_PATH).
-export function waPanelApi({ templates, readTemplate, lists = null, readList = null, campaigns = null, readCampaign = null, numbers = null, readNumber = null,
+export function waPanelApi({ templates, readTemplate, lists = null, readList = null, readChoice = null, campaigns = null, readCampaign = null, numbers = null, readNumber = null,
   automations = null, readAutomation = null }) {
   const who = (user) => ({ id: user?.id ?? null, name: user?.name || user?.email || null });
   const get = {
@@ -47,7 +49,17 @@ export function waPanelApi({ templates, readTemplate, lists = null, readList = n
     // The screen gets counts and a few masked numbers. Whole numbers and names come only page by page from
     // list-members, a POST so that only an owner or admin reaches it and the access log records it.
     get.lists = async ({ agentId }) => ({ body: { lists: await lists.list(agentId) } });
-    get['list-sources'] = async ({ agentId, language }) => ({ body: { sources: await lists.sources(agentId, language), localNumbers: lists.localNumbers() } });
+    get['list-sources'] = async ({ agentId, language }) => ({ body: { sources: await lists.sources(agentId, language), localNumbers: lists.localNumbers(),
+      counts: Boolean(readChoice) && lists.counts() } });
+    // How many the form's choices take now (?q= their JSON). A GET: the form asks at every
+    // click, and only a change goes to the access log.
+    if (readChoice) get['list-count'] = async ({ agentId, language, query }) => {
+      const q = query.get('q') ?? '';
+      const { choice, error } = q.length <= CHOICE_MAX ? readChoice(json(Buffer.from(q)) ?? {}) : { error: 'bad_request' };
+      if (error) return bad(error);
+      const r = await lists.count(agentId, choice, language);
+      return !r ? { status: 409, body: { error: 'count_unavailable' } } : r.error ? bad(r.error) : { body: r };
+    };
     get.list = async ({ agentId, query }) => {
       const r = UUID.test(query.get('id') ?? '') ? await lists.get(agentId, query.get('id')) : null;
       return r ? { body: r } : { status: 404, body: { error: 'not_found' } };

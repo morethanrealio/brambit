@@ -661,9 +661,9 @@ export function retainedByTool(tools) {
 //    the plugin's own menu items and templates for the owner's screen, read once
 //    (readPanelCatalog in public-support-panel.mjs has the format). The installation's
 //    admin turns each one on per assistant; they start off.
-//   waListSources, waListRecipients, waListPhone: who a WhatsApp campaign may go to, from
-//    the plugin's own records, and how a number is written in its market (wa-lists.mjs
-//    has the format).
+//   waListSources, waListRecipients, waListCount, waListPhone: who a WhatsApp campaign may go to,
+//    from the plugin's own records, how many the form's choices take as the owner picks, and how
+//    a number is written in its market (wa-lists.mjs has the format).
 //   whatsappPace({agentId}) → {typing?, pause?: {perCharMs, minMs, maxMs}}: how this assistant's
 //    replies leave on WhatsApp (readPace). typing: true marks the person's message as read and
 //    shows "typing…" once the assistant is about to answer. pause: the wait before each bubble
