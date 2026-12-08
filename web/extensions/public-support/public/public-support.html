@@ -159,6 +159,8 @@
   .ranking > .d{font-size:13px;margin-top:4px;}
   .rank-wrap{overflow-x:auto;margin-top:10px;}
   .mtable.rank{margin-top:0;}
+  .rank-pager{display:flex;align-items:center;gap:12px;justify-content:center;margin-top:10px;}
+  .rank-pager:empty{display:none;}
   @media (max-width:640px){.mtable.rank{font-size:13px;}.mtable.rank th{font-size:11px;letter-spacing:0;}.mtable.rank th,.mtable.rank td{padding:5px 4px;}.mtable.rank td:first-child,.mtable.rank th:first-child{width:1.5em;padding-right:4px;}}
   .mtable.rank td:first-child,.mtable.rank th:first-child{width:2.5em;color:var(--mut);text-align:right;padding-right:10px;}
   .mtable.rank td.name,.mtable.rank th.name{text-align:left;}
@@ -740,7 +742,7 @@
   });
 
   // The assistant's volume (public-support-metrics.mjs): totals, one bar per day, and by channel.
-  var METRICS = '/api/public-support/metrics', metricsFor = null;
+  var METRICS = '/api/public-support/metrics', metricsFor = null, RANK_PAGE = 10;
   // The plugin's cards: plain ones in the grid (those marked top in the dashboard's first
   // row, when it is given), funnels each across a row. For one conversation (oneContact)
   // a funnel step is done or not, with no share.
@@ -779,18 +781,35 @@
         c.columns.forEach(function(h, i){ head.appendChild(el('th', i ? null : 'name', h)); });
         table.className = 'mtable rank';
         var thead = el('thead'); thead.appendChild(head); table.appendChild(thead);
-        c.rows.forEach(function(r, i){
-          var tr = el('tr'), name = el('td', 'name', r.label), bar = el('div', 'share');
-          bar.style.width = (most > 0 ? Math.round(r.values[0] / most * 100) : 0) + '%';
-          name.appendChild(bar);
-          tr.appendChild(el('td', null, String(i + 1)));
-          tr.appendChild(name);
-          r.values.forEach(function(v){ tr.appendChild(el('td', null, number.format(v))); });
-          body.appendChild(tr);
-        });
+        // More than RANK_PAGE rows go page by page; positions and bars stay those of the whole ranking.
+        var pages = Math.ceil(c.rows.length / RANK_PAGE), pager = el('div', 'rank-pager');
+        function page(n) {
+          body.textContent = '';
+          c.rows.slice((n - 1) * RANK_PAGE, n * RANK_PAGE).forEach(function(r, i){
+            var tr = el('tr'), name = el('td', 'name', r.label), bar = el('div', 'share');
+            bar.style.width = (most > 0 ? Math.round(r.values[0] / most * 100) : 0) + '%';
+            name.appendChild(bar);
+            tr.appendChild(el('td', null, String((n - 1) * RANK_PAGE + i + 1)));
+            tr.appendChild(name);
+            r.values.forEach(function(v){ tr.appendChild(el('td', null, number.format(v))); });
+            body.appendChild(tr);
+          });
+          pager.textContent = '';
+          if (pages < 2) return;
+          var prev = el('button', 'btn ghost', t('metric_rank_prev')), next = el('button', 'btn ghost', t('metric_rank_next'));
+          prev.type = next.type = 'button';
+          prev.disabled = n <= 1; next.disabled = n >= pages;
+          prev.onclick = function(){ page(n - 1); };
+          next.onclick = function(){ page(n + 1); };
+          pager.appendChild(prev);
+          pager.appendChild(el('span', 'nota', t('metric_rank_page', { page: number.format(n), pages: number.format(pages) })));
+          pager.appendChild(next);
+        }
         table.appendChild(body);
+        page(1);
         var wrap = el('div', 'rank-wrap'); wrap.appendChild(table);
         k.appendChild(wrap);
+        k.appendChild(pager);
         return (ranks || funnels).appendChild(k);
       }
       k.appendChild(el('div', 'n', shown(c.value)));
