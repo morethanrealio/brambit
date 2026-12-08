@@ -796,7 +796,7 @@
           });
           pager.textContent = '';
           if (pages < 2) return;
-          var prev = el('button', 'btn ghost', t('metric_rank_prev')), next = el('button', 'btn ghost', t('metric_rank_next'));
+          var prev = button('ghost', t('metric_rank_prev')), next = button('ghost', t('metric_rank_next'));
           prev.type = next.type = 'button';
           prev.disabled = n <= 1; next.disabled = n >= pages;
           prev.onclick = function(){ page(n - 1); };
