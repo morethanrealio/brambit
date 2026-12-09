@@ -206,7 +206,8 @@ test('quoted text does not cancel and having nothing pending preserves reference
   }
   assert.equal((await f.decide(`confirmo pedido ${row.number}`)).replay, true);
   assert.ok((await f.decide('confirmo pedido 999')).text);
-  assert.ok((await f.decide('pode', {target:{channel:'whatsapp',messageId:'unknown'}})).text);
+  // Nothing pending: quoting a message that is no card is a normal turn, as unquoted.
+  assert.equal(await f.decide('pode', {target:{channel:'whatsapp',messageId:'unknown'}}), null);
   assert.deepEqual(await f.decide('👍', {target:{channel:'whatsapp',messageId:'unknown'},viaReaction:true}), {ignore:true});
   assert.equal(await f.decide(NEW_REQUESTS[0]), null);
   assert.deepEqual(f.effects, []);
