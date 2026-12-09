@@ -260,9 +260,10 @@ export class ToolRegistry {
  *           maxSteps?:number, onEvent?:(e:object)=>void,
  *           transformToolResult?:((call:object,out:unknown)=>unknown)|null,
  *           pollNewUserMsg?:(()=>Promise<{text:string}|null>)|null,
- *           allowCreditFailover?:boolean, ceilingRetry?:boolean }} opts
+ *           allowCreditFailover?:boolean, ceilingRetry?:boolean,
+ *           offerContinue?:boolean }} opts
  */
-export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false }) {
+export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false, offerContinue = true }) {
   const userMsg = { role: 'user', content: sanitizeText(userInput) };
   if (images?.length) userMsg.images = images;
   const messages = [...history, userMsg];
@@ -661,7 +662,12 @@ export async function runAgent({ provider, tools, system, userInput, images, his
   const proposeSplit = ceilingRetry && termination === 'step_limit';
   // When we land here due to END WITHOUT TEXT (truncation at the output cap), the message
   // above doesn't describe what happened; use an honest one about the cut.
-  const FALLBACK_MSG = emptyEnd ? 'Minha resposta ficou longa e foi cortada no meio. Me diz "continua" que eu retomo daqui.' : proposeSplit ? SPLIT_MSG : CEILING_MSG;
+  // `offerContinue: false` is for a caller whose reader can't usefully "continue"
+  // a turn (public support: a store's customer asked one thing). The closing
+  // delivers what was found and says plainly what wasn't; with no text the
+  // fallback is empty, so the caller answers with its own message.
+  const FALLBACK_MSG = !offerContinue ? ''
+    : emptyEnd ? 'Minha resposta ficou longa e foi cortada no meio. Me diz "continua" que eu retomo daqui.' : proposeSplit ? SPLIT_MSG : CEILING_MSG;
   // State note BEFORE the salvage: goes into messages (and therefore into the
   // persisted history), so both the salvage and the "continua" turn can see
   // what was already executed — even if compaction/pruning has eaten the details.
@@ -675,7 +681,9 @@ export async function runAgent({ provider, tools, system, userInput, images, his
     messages.push({ role: 'user', meta: 'estado', content: sanitizeText(buildStateNote(turnLog, motivo)) });
   }
   try {
-    const closingInstruction = proposeSplit
+    const closingInstruction = !offerContinue
+      ? 'Deliver what you found. If something the person asked for was not found, say so plainly in ONE short sentence, in the language of the conversation. Never say the reply was big or did not fit, and never ask the person to continue.'
+      : proposeSplit
       ? 'If the task is unfinished, close with ONE short sentence, in the language of the conversation, proposing to split what is left into smaller parts and asking which smaller part the person wants finished first; do NOT just ask them to say "continue" again, that was already tried and it did not fit.'
       : 'If the task is unfinished, close with ONE short sentence, in the language of the conversation: say that it is big and did not fit in one reply, and that the person only needs to ask you to continue.';
     const wrapSystem = `${system}\n\nATENÇÃO: você já usou todas as suas ferramentas neste turno. NÃO chame mais nenhuma ferramenta. Responda AGORA, de forma completa e útil, com base em tudo que você já levantou até aqui. Se ficou faltando confirmar algum item, entregue o que tem e diga com honestidade o que não deu pra confirmar. NÃO fale de bastidor com o usuário: nada de "limite de passos", "teto do turno", "ferramentas esgotadas", nem de negar que travou/sumiu. ${closingInstruction}`;
