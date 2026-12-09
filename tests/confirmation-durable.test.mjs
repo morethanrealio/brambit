@@ -174,6 +174,12 @@ test('selection ignores channel context and rejects conflicting number/reference
   assert.equal(selectConfirmation(rows,'confirmo pedido 1 e cancela pedido 2').kind,'ambiguous');
   assert.equal(selectConfirmation(rows,'[quoted: confirmo pedido 1]⁣Como funciona?').kind,'continue');
 });
+// 2026-12-09: "pode parar" quoting a routine's message, with nothing pending, got
+// "no action waiting for confirmation" and never reached the model.
+test('with nothing pending a quoted decision word is a normal turn, quoted or not',()=>{
+  for(const said of ['pode parar','cancela essa rotina','para'])for(const target of [undefined,{channel:'whatsapp',messageId:'wamid.1'},{channel:'whatsapp',messageId:null}])
+    assert.equal(selectConfirmation([],said,target).kind,'continue',`${said} ${JSON.stringify(target)}`);
+});
 // Marina 2026-10: her reaction's target no longer matched any card (the pair came
 // from a single request and one had already moved on), so it fell into the generic
 // "unknown" listing instead of being treated like a plain, targetless "yes".

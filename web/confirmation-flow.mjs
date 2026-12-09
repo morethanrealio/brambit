@@ -384,8 +384,12 @@ export function selectConfirmation(rows, message, target, viaReaction = false, i
   if (target !== undefined) {
     matches = referenced;
     if (viaReaction && !pending.length && !matches.length) return {kind:'ignore'};
-    if (!validConfirmationReference(target)) return {kind:decision || explicit.length ? 'unknown' : 'continue',rows:pending};
-    if (!matches.length && !decision && !explicit.length) return {kind:'continue'};
+    // With nothing pending, a quote that names no card is a normal turn: "pode
+    // parar" quoting a routine's message went unanswered with "no action
+    // waiting for confirmation" and the routine kept running (2026-12-09).
+    const nothingToDecide = !pending.length && !explicit.length;
+    if (!validConfirmationReference(target)) return {kind:(decision || explicit.length) && !nothingToDecide ? 'unknown' : 'continue',rows:pending};
+    if (!matches.length && (!decision || nothingToDecide) && !explicit.length) return {kind:'continue'};
     if (explicit.length && selected.some(r => !matches.some(m => m.id === r.id))) return {kind:'unknown',rows:pending};
     // A quote/reply naming no row and no number still gets the generic "unknown"
     // unless it's a reaction with something pending to fall back to (below).
