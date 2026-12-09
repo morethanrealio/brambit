@@ -97,3 +97,29 @@ test('ceilingRetry=true (bumped turn hit the ceiling again): closing message pro
   assert.match(r.text, /dividir/);
   assert.doesNotMatch(r.text, /me diz "continua"/);
 });
+
+// Public support (offerContinue: false): a store's customer asked one thing, so the
+// closing never asks to "continue"; with no salvage text the caller's own message is used.
+test('offerContinue=false: closing delivers what was found and never asks to continue', async () => {
+  n = 0;
+  let wrapSystem = '';
+  const provider = {
+    name: 'offline',
+    complete: async (req) => {
+      if (!req.tools?.length) { wrapSystem = req.system; return { stop: 'end', text: 'Achei o protetor Aqua. O spray não encontrei.' }; }
+      return neverEndingProvider.complete(req);
+    },
+  };
+  const r = await runAgent({ provider, tools, system: 's', userInput: 'tem o spray?', maxSteps: 2, offerContinue: false });
+  assert.equal(r.termination, 'step_limit');
+  assert.equal(r.text, 'Achei o protetor Aqua. O spray não encontrei.');
+  assert.match(wrapSystem, /never ask the person to continue/);
+  assert.doesNotMatch(wrapSystem, /only needs to ask you to continue/);
+});
+
+test('offerContinue=false with an empty salvage: empty text, no "continue" fallback', async () => {
+  n = 0;
+  const r = await runAgent({ provider: neverEndingProvider, tools, system: 's', userInput: 'tem o spray?', maxSteps: 2, offerContinue: false });
+  assert.equal(r.termination, 'step_limit');
+  assert.equal(r.text, '');
+});

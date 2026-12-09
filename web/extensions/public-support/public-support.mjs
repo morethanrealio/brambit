@@ -934,7 +934,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
       const onEvent = (e) => { if (e?.type === 'tool_result') toolResults.push(e); };
       try {
         const images = !ev && Array.isArray(imagens) && imagens.length ? imagens : undefined;
-        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(pending ? `${pending}\n\n${msg}` : msg, agora()), images, history, maxSteps: PASSOS_MAX, onEvent, retainedToolResult: retainedByTool(tools) });
+        const r = await runAgent({ provider: makeProvider(ident), tools, system, userInput: comAgora(pending ? `${pending}\n\n${msg}` : msg, agora()), images, history, maxSteps: PASSOS_MAX, offerContinue: false, onEvent, retainedToolResult: retainedByTool(tools) });
         termination = r.termination || 'unknown';
         modelCalls = (r.usages || []).length;
         await recordUsage(r.usages || [], ident);
