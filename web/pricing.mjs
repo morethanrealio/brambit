@@ -10,6 +10,9 @@ const PRICES = {
   'deepseek-ai/DeepSeek-V4.1-Flash': { in: 0.30, cachedIn: 0.006, out: 1.20 },
   // 1017 checkpoint, same rates (Together /v1/models, verified 2026-10-19).
   'deepseek-ai/DeepSeek-V4.1-Flash-1017': { in: 0.30, cachedIn: 0.006, out: 1.20 },
+  // 1214 checkpoint, 20% cheaper: in/out from Together /v1/models (verified
+  // 2026-12-16), cached input from together.ai/models/deepseek-v4-1-flash.
+  'deepseek-ai/DeepSeek-V4.1-Flash-1214': { in: 0.24, cachedIn: 0.0048, out: 0.96 },
   // Official API, peak USD/1M on 2026-09-11. Provider tags off-peak calls.
   'deepseek-flash': { in: 0.30, cachedIn: 0.006, out: 1.20 },
   // 3.1 Flash-Lite: $0.25 in / $1.50 out / cache $0.025 (ai.google.dev/pricing, 2026-06-29).
