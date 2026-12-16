@@ -1,10 +1,11 @@
 // Together's public HTTP schema takes a string enum, even though DeepSeek's
 // reference encoder also accepts integers. Keep model internals off the wire.
 // Default V4.1 Flash checkpoint. Together also keeps serving the undated launch
-// ID; every ID in TOGETHER_FLASH_MODELS shares this route's contract. A new
-// checkpoint goes in the set together with its line in web/pricing.mjs.
-export const TOGETHER_FLASH_MODEL='deepseek-ai/DeepSeek-V4.1-Flash-1017';
-export const TOGETHER_FLASH_MODELS=new Set(['deepseek-ai/DeepSeek-V4.1-Flash',TOGETHER_FLASH_MODEL]);
+// ID and the 1017 checkpoint; every ID in TOGETHER_FLASH_MODELS shares this
+// route's contract. A new checkpoint goes in the set together with its line in
+// web/pricing.mjs.
+export const TOGETHER_FLASH_MODEL='deepseek-ai/DeepSeek-V4.1-Flash-1214';
+export const TOGETHER_FLASH_MODELS=new Set(['deepseek-ai/DeepSeek-V4.1-Flash','deepseek-ai/DeepSeek-V4.1-Flash-1017',TOGETHER_FLASH_MODEL]);
 export const isTogetherFlashModel=model=>TOGETHER_FLASH_MODELS.has(model);
 // Checkpoint the Flash routes run: PRIMARY_TEXT_MODEL when it names one (so the
 // .env can pin an older checkpoint), otherwise the default above.
