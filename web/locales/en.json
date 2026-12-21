@@ -1344,6 +1344,8 @@
     "number_filter": "WhatsApp number",
     "number_filter_all": "Every number",
     "number_filter_own": "Main number",
+    "phone_filter": "Filter by phone",
+    "phone_filter_hint": "Number with area code",
     "date_filter": "Filter by date",
     "date_filter_from": "First day",
     "date_filter_to": "Last day",

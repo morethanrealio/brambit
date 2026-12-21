@@ -1344,6 +1344,8 @@
     "number_filter": "Número de WhatsApp",
     "number_filter_all": "Todos os números",
     "number_filter_own": "Número principal",
+    "phone_filter": "Filtrar por telefone",
+    "phone_filter_hint": "Número com DDD",
     "date_filter": "Filtrar por data",
     "date_filter_from": "Primeiro dia",
     "date_filter_to": "Último dia",
