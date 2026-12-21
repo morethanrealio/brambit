@@ -25,6 +25,7 @@ import { comReenvio, criarAvisoCanal } from './channel-notice.mjs';
 import { imagemParaWa } from './wa-image.mjs';
 import { avisarEntrega, esperarEntrega } from './wa-delivery.mjs';
 import { isAckOnly } from './whatsapp-held-delivery.mjs';
+import { profileNames } from './whatsapp-inbox.mjs';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 // The installation's number, and the number a send leaves through: the installation's
@@ -893,7 +894,9 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
     let pace=null;const lastId=b.msgs.findLast(m=>m.id&&m.type!=='reaction')?.id;
     const typing=()=>{if(pace?.typing&&lastId)void via(()=>markRead(lastId));};
     const wroteAgain=()=>!!esperaPublico.get(key)?.msgs.some(m=>m.type!=='reaction');
-    const turno=args=>publico.turno({endereco:from,...args,onAnswer:p=>{pace=p;typing();},...(number?{numero:number.phoneId}:{})});
+    // The person's WhatsApp profile name, as it came beside the messages (the last one that had it).
+    const profileName=b.msgs.map(m=>m.profileName).filter(n=>typeof n==='string'&&n).at(-1)||null;
+    const turno=args=>publico.turno({endereco:from,...args,onAnswer:p=>{pace=p;typing();},...(number?{numero:number.phoneId}:{}),...(profileName?{profileName}:{})});
     const inboxIds=b.msgs.map(m=>m._inboxId).filter(Boolean);
     const work=(async()=>{
       try{
@@ -1276,8 +1279,10 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
             continue;
           }
           if (inbox) continue; // Messages were committed before HTTP ACK; the inbox worker owns them.
+          const names = profileNames(value.contacts);
           for (const msg of value.messages) {
-            await handleMessage(extra ? { ...msg, _number: dest } : msg).catch((e) => console.error('[whatsapp] msg:', e?.message ?? e));
+            const named = names.get(msg.from) ? { ...msg, profileName: names.get(msg.from) } : msg;
+            await handleMessage(extra ? { ...named, _number: dest } : named).catch((e) => console.error('[whatsapp] msg:', e?.message ?? e));
           }
         }
       }

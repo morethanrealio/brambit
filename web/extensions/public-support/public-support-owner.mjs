@@ -142,7 +142,7 @@ export function camposDaConfig(b = {}) {
 // metricHide({agentId}) → the volume boxes the plugin hides for that assistant (public-support.mjs).
 // metricSegment({agentId, language}) → the plugin's dashboard filter or null (public-support.mjs).
 // contactProfiles({agentId, language, contacts: [{id, notes, channel, address}]}) → the plugin's profile of each contact (public-support.mjs).
-// contactNames({agentId, contacts: [{id, notes, channel, address}]}) → the plugin's name for each contact it knows (public-support.mjs).
+// contactNames({agentId, contacts: [{id, notes, channel, address, profileName?}]}) → the plugin's name and mark ({name?, tag?}) for each contact it knows (public-support.mjs).
 // activity (client-area-activity.mjs) = the access log; each route below records its action there.
 // events (public-support-events.mjs) = what the plugin recorded and the link clicks, as a spreadsheet
 // and as the metrics' click count.
@@ -183,13 +183,18 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
   // acc = what agentAccess or contatoDoPedido resolved.
   const record = (user, acc, action, detail = null) => activity?.record({ ownerId: acc.ownerId, actorId: user.id,
     agentId: acc.agentId ?? null, areaId: acc.areaId ?? null, action, detail });
-  // Contacts with each one's profile and name, as the plugin reads their notes (in the page's language).
+  // Contacts with each one's profile, name and mark, as the plugin reads their notes (in the page's
+  // language). Without a name from the plugin, the name the person's channel profile carries, when
+  // the contact has one; the stored profile name itself never leaves the server.
   const withProfiles = async (acc, language, contatos) => {
     const notes = await store.notesOf(contatos.map((c) => c.id));
-    const contacts = contatos.map((c) => ({ id: c.id, notes: notes[c.id], channel: c.canal, address: c.endereco }));
+    const contacts = contatos.map((c) => ({ id: c.id, notes: notes[c.id], channel: c.canal, address: c.endereco, ...(c.profileName ? { profileName: c.profileName } : {}) }));
     const [profiles, names] = await Promise.all([contactProfiles({ agentId: acc.agentId, language, contacts }),
       contactNames({ agentId: acc.agentId, contacts })]);
-    return contatos.map((c) => ({ ...c, profile: profiles[c.id] || [], ...(names[c.id] ? { name: names[c.id] } : {}) }));
+    return contatos.map(({ profileName, ...c }) => {
+      const name = names[c.id]?.name || profileName, tag = names[c.id]?.tag;
+      return { ...c, profile: profiles[c.id] || [], ...(name ? { name } : {}), ...(tag ? { tag } : {}) };
+    });
   };
   // The assistant's contacts from the newest (or from before `antes`), page by page,
   // with their profiles: those `keep` takes, up to `max`, out of at most PROFILE_SCAN_MAX.

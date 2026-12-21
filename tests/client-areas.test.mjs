@@ -51,9 +51,9 @@ async function setup(t, { mail = { enabled: () => false, send: async () => { thr
   const model = () => ({ name: 'fake', async complete() { return { stop: 'end', text: 'ok', usage: { in: 1, out: 1 } }; } });
   const turns = createAtendimentoPublico({ store, makeProvider: model, recordUsage: async () => {}, saldo: async () => ({ over: false }),
     agora: () => 'segunda', ganchos, log: { error() {} } });
-  const contact = async (agentId, phone, waNumber) => {
+  const contact = async (agentId, phone, waNumber, profileName = null) => {
     await store.configurar(agentId, owner, { ativo: true });
-    return (await turns.turno({ agentId, canal: 'whatsapp', endereco: phone, mensagem: 'oi', waNumber })).contatoId;
+    return (await turns.turno({ agentId, canal: 'whatsapp', endereco: phone, mensagem: 'oi', waNumber, profileName })).contatoId;
   };
   const rotas = createRotas();
   const send = (res, status, body, headers = {}) => Object.assign(res, { status, body, headers });
@@ -466,26 +466,37 @@ test('number filter: with extra WhatsApp numbers, the list keeps only who wrote 
   assert.deepEqual(csv.body.replace(/^\ufeff/, '').trim().split('\r\n').map((l) => l.split('","').at(0)), ['"contact', '"5511000000003']);
 });
 
-test('contact names: the plugin names a contact from its notes; the list shows it, filters by it and puts it in the spreadsheet', async (t) => {
-  let down = false;
+test('contact names: the plugin names a contact from its notes; the list shows it, filters by it and puts it in the spreadsheet; without a plugin name, the WhatsApp profile name; a tag beside the name', async (t) => {
+  let down = false; const asked = [];
   const s = await setup(t, { ganchos: { async contactNames(q) {
     if (down) throw Error('plugin down');
-    return Object.fromEntries(q.contacts.map((c) => [c.id, c.notes.email]));
+    asked.push(...q.contacts.map((c) => [c.address, c.profileName ?? null]));
+    return Object.fromEntries(q.contacts.map((c) => [c.id, c.notes.tag ? { name: c.notes.email, tag: c.notes.tag } : c.notes.email]));
   } } });
   const { ask, store, owner, adminA, agA } = s;
   const { contactA } = await twoClients(s);
   const second = await s.contact(agA, '5511000000003');
+  const third = await s.contact(agA, '5511000000004', undefined, '  Ana   Lima ');
   await store.lembrar(contactA, 'email', 'person@example.com');
-  const list = async (q = '') => (await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}${q}`)).body.contatos.map((c) => [c.id, c.name ?? null]);
+  await store.lembrar(second, 'tag', 'not in the CRM');
+  const list = async (q = '') => (await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}${q}`)).body.contatos.map((c) => [c.id, c.name ?? null, c.tag ?? null]);
 
-  assert.deepEqual(await list(), [[second, null], [contactA, 'person@example.com']]);
-  assert.deepEqual(await list('&named=1'), [[contactA, 'person@example.com']]);
-  assert.equal((await ask(adminA, 'GET', `${PROFILES_PATH}?agent=${agA}`)).body.named, 1);
-  const csv = (await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&named=1`)).body.replace(/^﻿/, '').trim().split('\r\n');
-  assert.deepEqual(csv.map((l) => l.split(',').slice(0, 2).join('|')), ['"contact"|"name"', '"5511000000001"|"person@example.com"']);
+  assert.deepEqual(await list(), [[third, 'Ana Lima', null], [second, null, 'not in the CRM'], [contactA, 'person@example.com', null]]);
+  assert.deepEqual(asked.sort(), [['5511000000001', null], ['5511000000003', null], ['5511000000004', 'Ana Lima']], 'the plugin gets the profile name too');
+  assert.deepEqual(await list('&named=1'), [[third, 'Ana Lima', null], [contactA, 'person@example.com', null]]);
+  assert.equal((await ask(adminA, 'GET', `${PROFILES_PATH}?agent=${agA}`)).body.named, 2);
+  const csv = (await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&named=1`)).body.replace(/^\ufeff/, '').trim().split('\r\n');
+  assert.deepEqual(csv.map((l) => l.split(',').slice(0, 2).join('|')), ['"contact"|"name"', '"5511000000004"|"Ana Lima"', '"5511000000001"|"person@example.com"']);
+  // The profile name follows the person's profile: a message with a new one replaces it, one without keeps it.
+  await s.contact(agA, '5511000000004', undefined, 'Ana L.');
+  assert.deepEqual((await list()).find(([id]) => id === third), [third, 'Ana L.', null]);
+  await s.contact(agA, '5511000000004');
+  assert.deepEqual((await list()).find(([id]) => id === third), [third, 'Ana L.', null]);
+  await store.lembrar(third, 'email', 'ana@example.com');
+  assert.deepEqual((await list()).find(([id]) => id === third), [third, 'ana@example.com', null], 'the plugin\'s name comes first');
   down = true;
-  assert.deepEqual(await list(), [[second, null], [contactA, null]], 'a broken plugin leaves the list as it was');
-  assert.equal((await ask(owner, 'GET', `${PROFILES_PATH}?agent=${agA}`)).body.named, 0);
+  assert.deepEqual(await list(), [[third, 'Ana L.', null], [second, null, null], [contactA, null, null]], 'a broken plugin leaves the list as it was, profile names included');
+  assert.equal((await ask(owner, 'GET', `${PROFILES_PATH}?agent=${agA}`)).body.named, 1);
 });
 
 test('access log: only the owner reads it, a member\'s sign-in is one line per session; never what was said', async (t) => {

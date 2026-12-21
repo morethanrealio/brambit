@@ -50,6 +50,7 @@ export const RANKING_COLUMNS_MAX = 4; // its columns, the name included
 export const PROFILE_FIELDS_MAX = 8;  // a plugin's profile fields per contact, on the owner's screen
 export const PROFILE_LIST_MAX = 10;   // items in one profile field that is a list (skin concerns...)
 export const CONTACT_NAME_MAX = 80;   // the name a plugin gives a contact, on the owner's screen
+export const CONTACT_TAG_MAX = 24;    // a plugin's short mark beside a contact's name, on the owner's screen
 // The avatar on a website (public-avatar.mjs), off until the owner turns it on.
 export const AVATAR_DAILY_MINUTES = 20;     // an assistant's talk time with visitors per day
 export const AVATAR_VISITOR_MINUTES = 5;    // a visitor's talk time per 24 h
@@ -91,6 +92,7 @@ export const esquemaPublico = (S) => `
  ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS parado_em timestamptz;
  ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS limite_avisado_em timestamptz;
  ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS bloqueado_em timestamptz;
+ ALTER TABLE ${S}.public_contacts ADD COLUMN IF NOT EXISTS profile_name text;
  CREATE INDEX IF NOT EXISTS public_contacts_agente_idx ON ${S}.public_contacts(agent_id, ultima_em DESC);
  CREATE INDEX IF NOT EXISTS public_messages_criado_idx ON ${S}.public_messages(criado_em);
  ALTER TABLE ${S}.public_agents ADD COLUMN IF NOT EXISTS web_enabled boolean NOT NULL DEFAULT false;
@@ -189,17 +191,21 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     // waNumber (WhatsApp only): the number the contact wrote to now, a registered
     // extra number's id or null for the installation's (wa-numbers.mjs); it is where
     // a person's reply to the contact leaves from. undefined leaves it as it is.
-    async contato(agentId, canal, endereco, { waNumber } = {}) {
+    // profileName: the name the person's channel profile carries now (WhatsApp sends it beside
+    // each message); kept encrypted, like the address, and replaced at each message that brings one.
+    async contato(agentId, canal, endereco, { waNumber, profileName = null } = {}) {
       if (!CANAIS_PUBLICOS.includes(canal)) throw Error('canal público desconhecido: ' + canal);
       const end = texto(endereco, 200);
       if (!end) throw Error('contato sem endereço');
       const chave = chaveDoContato(canal, end);
       const wrote = waNumber !== undefined;
+      const named = texto(String(profileName ?? '').replace(/\s+/g, ' '), CONTACT_NAME_MAX);
+      const extra = [...(wrote ? ['wa_number'] : []), ...(named ? ['profile_name'] : [])];
       const { rows } = await pool.query(
-        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco${wrote ? ', wa_number' : ''}) VALUES ($1, $2, $3, $4${wrote ? ', $5' : ''})
-         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()${wrote ? ', wa_number = EXCLUDED.wa_number' : ''}
+        `INSERT INTO ${S}.public_contacts (agent_id, canal, chave, endereco${extra.map((c) => `, ${c}`).join('')}) VALUES ($1, $2, $3, $4${extra.map((_, i) => `, $${i + 5}`).join('')})
+         ON CONFLICT (agent_id, canal, chave) DO UPDATE SET ultima_em = now()${extra.map((c) => `, ${c} = EXCLUDED.${c}`).join('')}
          RETURNING id, canal, endereco, criado_em, parado_em, limite_avisado_em, bloqueado_em, ${heldNow()} AS held, (xmax = 0) AS novo`,
-        [agentId, canal, chave, encMaybe(end), ...(wrote ? [waNumber || null] : [])]);
+        [agentId, canal, chave, encMaybe(end), ...(wrote ? [waNumber || null] : []), ...(named ? [encMaybe(named)] : [])]);
       const r = rows[0];
       if (r.novo && canal === 'whatsapp') await markIfTest(pool, S, r.id, end);
       return { id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), novo: r.novo, paradoEm: r.parado_em, limiteAvisadoEm: r.limite_avisado_em, bloqueadoEm: r.bloqueado_em, held: r.held };
@@ -323,7 +329,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       const onNumber = waNumber === undefined ? '' : `AND c.canal = 'whatsapp' AND c.wa_number ${waNumber ? `= $${(period ? 9 : 6) + sp.length}` : 'IS NULL'}`;
       const onKeys = chaves ? `AND c.chave = ANY($${(period ? 9 : 6) + sp.length + (waNumber ? 1 : 0)}::text[])` : '';
       const { rows } = await pool.query(
-        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em, c.wa_number,
+        `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em, c.wa_number, c.profile_name,
                 CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
                 (SELECT count(*)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) AS mensagens,
                 (SELECT coalesce(max(m.conversation), 0)::int FROM ${S}.public_messages m WHERE m.contact_id = c.id) AS conversations,
@@ -338,6 +344,7 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
         ...(r.wa_number ? { waNumber: r.wa_number } : {}),
+        ...(r.profile_name ? { profileName: readNote(r.profile_name) } : {}),
         ...(r.held_at ? { held: { at: r.held_at, byId: r.held_by, by: r.held_by_name } } : {}),
         ...(r.last_role ? { lastMessage: { role: r.last_role, text: preview(r.last_content), ...(r.last_by ? { by: r.last_by } : {}) } } : {}) }));
     },
@@ -656,10 +663,13 @@ export function retainedByTool(tools) {
 //    text, a number or a list of up to PROFILE_LIST_MAX short texts (the owner can
 //    filter by any one of them); up to PROFILE_FIELDS_MAX fields per contact; slower than
 //    METRIC_CARDS_WAIT_MS = no profile this time.
-//   contactNames({agentId, contacts: [{id, notes, channel, address}]}) → {[contactId]: text}: the name the
-//    owner's screen shows for a person the plugin knows (an email they gave, a name), in
-//    place of the channel address; up to CONTACT_NAME_MAX characters. The owner can list
-//    only the named ones. Slower than METRIC_CARDS_WAIT_MS = no names this time.
+//   contactNames({agentId, contacts: [{id, notes, channel, address, profileName?}]}) → {[contactId]: text | {name?, tag?}}:
+//    the name the owner's screen shows for a person the plugin knows (an email they gave, a
+//    name), in place of the channel address; up to CONTACT_NAME_MAX characters. profileName is
+//    the name the person's WhatsApp profile carries (stored with the contact at each message);
+//    without a name from the plugin the screen shows it. tag is a short mark beside the name
+//    (up to CONTACT_TAG_MAX characters; "not in the CRM"). The owner can list only the named
+//    ones. Slower than METRIC_CARDS_WAIT_MS = no names this time.
 //   panelCatalog() → {modules: [{id, label}], templates: [{id, module, label, script, agentIds?, api?}]}:
 //    the plugin's own menu items and templates for the owner's screen, read once
 //    (readPanelCatalog in public-support-panel.mjs has the format). The installation's
@@ -792,15 +802,17 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     return out;
   }
 
-  // The plugin's name for each contact ({contactId: text}): only the contacts asked
-  // about with a non-empty text; {} without the hook.
+  // The plugin's name and mark for each contact ({contactId: {name?, tag?}}): only the contacts
+  // asked about with a non-empty name or tag; {} without the hook. A bare text is the name.
   async function contactNames({ agentId, contacts }) {
     if (typeof ganchos?.contactNames !== 'function' || !contacts.length) return {};
     const r = await screenHook('contactNames', { agentId, contacts });
     const out = {};
     for (const { id } of contacts) {
-      const name = text(r?.[id], CONTACT_NAME_MAX);
-      if (name) out[id] = name;
+      const v = r?.[id];
+      const name = text(v && typeof v === 'object' ? v.name : v, CONTACT_NAME_MAX);
+      const tag = text(v && typeof v === 'object' ? v.tag : null, CONTACT_TAG_MAX);
+      if (name || tag) out[id] = { ...(name ? { name } : {}), ...(tag ? { tag } : {}) };
     }
     return out;
   }
@@ -844,7 +856,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
   // listen (deps) the turn ends with motivo 'audio_off'. markVoice(transcript) is
   // what the model reads (the channel's voice note, voice-input.mjs).
   // waNumber: see store.contato.
-  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber, onAnswer = null }) {
+  async function turno({ agentId, canal, endereco, mensagem, event, imagens, imagesOnRequest = false, audio = null, waNumber, onAnswer = null, profileName = null }) {
     const agente = await store.agente(agentId);
     if (!agente?.ativo) return { text: null, motivo: 'inativo' };
     if (audio && !listen) return { text: null, motivo: 'audio_off' };
@@ -854,7 +866,7 @@ export function createAtendimentoPublico({ store, makeProvider, recordUsage, sal
     // The contact is read INSIDE the queue: an "erase my data" ahead of it deletes
     // the row, and the next turn starts on a new contact.
     return emFila(`${agentId}:${canal}:${texto(endereco, 200)}`, async () => {
-      const contato = await store.contato(agentId, canal, endereco, { waNumber });
+      const contato = await store.contato(agentId, canal, endereco, { waNumber, profileName });
       const ident = { userId: agente.user_id, agentId: agente.agent_id, contatoId: contato.id };
       const measured = (saidas) => measureLinks(events, linkBase(), { agentId: agente.agent_id, contactId: contato.id }, saidas, { keepUrl: canal === 'web' })
         .catch((e) => { log.error?.('[publico] measuring links failed:', e?.message ?? e); return saidas; });

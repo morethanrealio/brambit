@@ -86,6 +86,19 @@ test('WhatsApp: unknown sender goes to public support only when enabled; owner a
   assert.deepEqual(dono,[]);
   turno=async({mensagem})=>({text:'público: '+mensagem});
  });
+ await t.test('the WhatsApp profile name beside the messages reaches the turn; without one, nothing',async()=>{
+  const named=(messages,contacts)=>({entry:[{changes:[{value:{metadata:{phone_number_id:'synthetic-phone'},contacts,messages}}]}]});
+  turnos.length=0;sent.length=0;
+  const a=msg(CLIENTE,'com nome'),ana=[{wa_id:CLIENTE,profile:{name:'  Ana   Lima '}}];
+  await h.accept(named([a],ana));await h.process(named([a],ana));await until(done);
+  const b=msg(CLIENTE,'sem nome');await chegar(b);
+  const c=msg(CLIENTE,'outro perfil'),outros=[{wa_id:'5511000000009',profile:{name:'Outra'}},{wa_id:CLIENTE,profile:{name:''}}];
+  await h.accept(named([c],outros));await h.process(named([c],outros));await until(done);
+  assert.deepEqual(turnos,[{endereco:CLIENTE,mensagem:'com nome',profileName:'Ana Lima'},{endereco:CLIENTE,mensagem:'sem nome'},{endereco:CLIENTE,mensagem:'outro perfil'}]);
+  for(const m of [a,b,c])assert.equal(await estado(m.id),'completed');
+  turnos.length=0;sent.length=0;
+ });
+
  await t.test('linked owner follows their own flow; connection code works before public support',async()=>{
   sent.length=0;turnos.length=0;
   await chegar(msg(DONO,'oi do dono'));await until(async()=>sent.length===1);
