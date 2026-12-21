@@ -12,6 +12,17 @@ CREATE TABLE IF NOT EXISTS mtr_harness.whatsapp_inbox (
 CREATE INDEX IF NOT EXISTS whatsapp_inbox_pending_idx ON mtr_harness.whatsapp_inbox(state,id);
 `;
 const interrupted=()=>Object.assign(Error('WhatsApp inbox ownership or state changed'),{code:'WA_INBOX_CONFLICT'});
+// The sender's WhatsApp profile name, as Meta sends it beside the messages (value.contacts:
+// [{wa_id, profile: {name}}]), by number; trimmed and cut, empty names left out.
+export const PROFILE_NAME_MAX=80;
+export function profileNames(contacts){
+ const out=new Map();
+ for(const c of Array.isArray(contacts)?contacts:[]){
+  const name=typeof c?.profile?.name==='string'?c.profile.name.replace(/\s+/g,' ').trim().slice(0,PROFILE_NAME_MAX):'';
+  if(name&&typeof c?.wa_id==='string'&&!out.has(c.wa_id))out.set(c.wa_id,name);
+ }
+ return out;
+}
 export function createWaInbox(pool,{seal,open,lookupRecipient}){
  let owner=null,lease=null,lostListener=null,releaseLease=null;
  const encode=value=>seal(JSON.stringify(value));
@@ -53,10 +64,12 @@ export function createWaInbox(pool,{seal,open,lookupRecipient}){
     // Never admit inbound belonging to another business number.
     if(value.messages?.length&&!value.metadata?.phone_number_id)throw Object.assign(Error('Inbound destination is required'),{status:400});
     if(value.metadata?.phone_number_id!==phoneId)continue;
+    const names=profileNames(value.contacts);
     for(const msg of value.messages||[]){
      if(typeof msg.id!=='string'||!msg.id||msg.id.length>500||typeof msg.from!=='string'||!/^\d{5,20}$/.test(msg.from))throw Object.assign(Error('Invalid inbound message'),{status:400});
      const message={id:msg.id,from:msg.from,type:msg.type,timestamp:msg.timestamp,
-      ...Object.fromEntries(['text','context','reaction','interactive','audio','voice','image','document'].filter(k=>msg[k]!==undefined).map(k=>[k,msg[k]]))};
+      ...Object.fromEntries(['text','context','reaction','interactive','audio','voice','image','document'].filter(k=>msg[k]!==undefined).map(k=>[k,msg[k]])),
+      ...(names.get(msg.from)?{profileName:names.get(msg.from)}:{})};
      if(!recipients.has(message.from)){const link=await lookupRecipient(message.from);recipients.set(message.from,link?.enabled?link.user_id:null);}
      entries.push({message,encoded:encode(message),userId:recipients.get(message.from)});
     }

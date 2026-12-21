@@ -954,6 +954,7 @@
       var rows = $('mLatest'); rows.textContent = '';
       (j.contatos || []).forEach(function(c){
         var tr = el('tr'), who = el('td', null, whoIs(c)), channel = el('td', null, channelName(c));
+        if (c.tag) who.appendChild(el('span', 'tag', c.tag));
         if (c.canal === 'whatsapp') channel.setAttribute('translate', 'no');
         [who, channel, el('td', null, profileNumber.format(c.mensagens)), el('td', null, quando(c.ultimaEm))].forEach(function(td){ tr.appendChild(td); });
         if (moduleOn('conversations')) tr.addEventListener('click', function(){ showView('conversations', true); abrirConversa(c); });
@@ -1146,6 +1147,7 @@
   function desenharContato(c){
     var d = el('div', 'ct'); d.dataset.id = c.id;
     var top = el('div', 'top'), who = el('div', 'end', whoIs(c));
+    if (c.tag) who.appendChild(el('span', 'tag', c.tag));
     if (c.bloqueadoEm) who.appendChild(el('span', 'tag blq', t('blocked_tag')));
     else if (c.held) who.appendChild(el('span', 'tag', t('held_tag'))).classList.add('held');
     else if (c.paradoEm) who.appendChild(el('span', 'tag', t('stopped_tag')));
@@ -1173,7 +1175,8 @@
   // On a phone the conversation is under the list: bring it into view, again once the
   // messages are in (before that the page may be too short to scroll that far).
   function bringConversation(){ if (window.matchMedia('(max-width:760px)').matches) $('convTitulo').scrollIntoView({ block: 'start' }); }
-  // The plugin's name for the person, when it knows them, in front of the channel address.
+  // The person's name (the plugin's, or the one their WhatsApp profile carries), in front of the
+  // channel address; c.tag is the plugin's short mark beside it (drawn by the caller).
   function whoIs(c){ return c.name ? c.name + ' · ' + c.endereco : c.endereco; }
   function channelName(c){ return c.canal === 'web' ? t('metric_channel_web') : c.canal === 'whatsapp' ? 'WhatsApp' : c.canal; }
   function redrawContacts(c){

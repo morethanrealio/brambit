@@ -178,8 +178,8 @@ export function criarAtendimentoDoServidor({ pool, S, makeProvider, recordUsages
     waNumbers,
     whatsapp: {
       async atende(numero = null) { const id = numero ? waNumbers.agentOf(numero) : agenteDoNumero(); return !!id && (await available()) && !!(await store.agente(id))?.ativo; },
-      turno: ({ endereco, mensagem, imagens, numero = null, onAnswer = null }) => atendimento.turno({ agentId: numero ? waNumbers.agentOf(numero) : agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
-        waNumber: numero, onAnswer, ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
+      turno: ({ endereco, mensagem, imagens, numero = null, onAnswer = null, profileName = null }) => atendimento.turno({ agentId: numero ? waNumbers.agentOf(numero) : agenteDoNumero(), canal: 'whatsapp', endereco, mensagem,
+        waNumber: numero, onAnswer, profileName, ...(imagens?.length ? { imagens, imagesOnRequest: true } : {}) }),
       // Whoever writes here is looking for the brand behind the number, not for
       // Brambit, so they never get the login message while support is off.
       unavailableReply: (numero = null) => (enabled && (numero ? waNumbers.agentOf(numero) : agenteDoNumero() || publicOnly) ? RESPOSTA_INDISPONIVEL : null),
