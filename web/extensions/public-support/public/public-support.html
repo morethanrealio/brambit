@@ -371,6 +371,12 @@
         <label id="pfNamedBox" class="hidden"><input type="checkbox" id="pfNamed"> <span data-i18n="public_service_page.profile_named_only">Only identified contacts</span></label>
       </div>
       <div class="pfilter">
+        <label for="pfPhone" data-i18n="public_service_page.phone_filter">Filter by phone</label>
+        <div class="inline">
+          <input type="search" id="pfPhone" inputmode="tel" autocomplete="off" data-i18n-placeholder="public_service_page.phone_filter_hint" placeholder="Number with area code"/>
+        </div>
+      </div>
+      <div class="pfilter">
         <label for="dfFrom" data-i18n="public_service_page.date_filter">Filter by date</label>
         <div class="inline">
           <input type="date" id="dfFrom" data-i18n-aria-label="public_service_page.date_filter_from" aria-label="First day"/>
@@ -947,8 +953,7 @@
       if (latestFor !== key) return;
       var rows = $('mLatest'); rows.textContent = '';
       (j.contatos || []).forEach(function(c){
-        var tr = el('tr'), who = el('td', null, c.name || c.endereco), channel = el('td', null, channelName(c));
-        if (c.name) who.title = c.endereco;
+        var tr = el('tr'), who = el('td', null, whoIs(c)), channel = el('td', null, channelName(c));
         if (c.canal === 'whatsapp') channel.setAttribute('translate', 'no');
         [who, channel, el('td', null, profileNumber.format(c.mensagens)), el('td', null, quando(c.ultimaEm))].forEach(function(td){ tr.appendChild(td); });
         if (moduleOn('conversations')) tr.addEventListener('click', function(){ showView('conversations', true); abrirConversa(c); });
@@ -1040,13 +1045,15 @@
 
   // The profile filter: the fields and values the contacts have; the list and the
   // spreadsheet follow what is picked. Hidden while the plugin gives no profile.
-  // With extra WhatsApp numbers, also the number the contact wrote to.
+  // With extra WhatsApp numbers, also the number the contact wrote to; and one WhatsApp
+  // number typed in the phone box (digits only; the server takes it with or without the country code).
   var PROFILES = '/api/public-support/profiles', profileFields = [];
   function option(value, text){ var o = el('option', null, text); o.value = value; return o; }
   function profileQuery(){
     var f = $('pfField').value, named = $('pfNamed').checked ? '&named=1' : '';
     var number = $('pfNumber').value ? '&number=' + encodeURIComponent($('pfNumber').value) : '';
-    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named + number;
+    var phone = $('pfPhone').value.replace(/\D/g, '');
+    return (f ? '&field=' + encodeURIComponent(f) + '&value=' + encodeURIComponent($('pfValue').value) : '') + named + number + (phone ? '&phone=' + phone : '');
   }
   function updateProfilesCsv(){
     $('profilesCsv').href = '/api/public-support/profiles.csv?agent=' + encodeURIComponent(agenteAtual.agentId)
@@ -1087,6 +1094,11 @@
   $('pfValue').addEventListener('change', reloadContacts);
   $('pfNamed').addEventListener('change', reloadContacts);
   $('pfNumber').addEventListener('change', reloadContacts);
+  // The phone box applies on Enter, on leaving it and on its clear button, when the number changed.
+  var phoneApplied = '';
+  function applyPhone(){ var now = $('pfPhone').value.replace(/\D/g, ''); if (now === phoneApplied) return; phoneApplied = now; reloadContacts(); }
+  $('pfPhone').addEventListener('change', applyPhone);
+  $('pfPhone').addEventListener('search', applyPhone);
 
   // The date filter: only who had messages between two days, both included; the list and
   // the spreadsheet follow it. One day picked alone counts as both ends.
@@ -1133,9 +1145,7 @@
   $('maisContatos').addEventListener('click', carregarContatos);
   function desenharContato(c){
     var d = el('div', 'ct'); d.dataset.id = c.id;
-    // The plugin's name for the person when it knows them; the channel address otherwise.
-    var top = el('div', 'top'), who = el('div', 'end', c.name || c.endereco);
-    if (c.name) who.title = c.endereco;
+    var top = el('div', 'top'), who = el('div', 'end', whoIs(c));
     if (c.bloqueadoEm) who.appendChild(el('span', 'tag blq', t('blocked_tag')));
     else if (c.held) who.appendChild(el('span', 'tag', t('held_tag'))).classList.add('held');
     else if (c.paradoEm) who.appendChild(el('span', 'tag', t('stopped_tag')));
@@ -1163,6 +1173,8 @@
   // On a phone the conversation is under the list: bring it into view, again once the
   // messages are in (before that the page may be too short to scroll that far).
   function bringConversation(){ if (window.matchMedia('(max-width:760px)').matches) $('convTitulo').scrollIntoView({ block: 'start' }); }
+  // The plugin's name for the person, when it knows them, in front of the channel address.
+  function whoIs(c){ return c.name ? c.name + ' · ' + c.endereco : c.endereco; }
   function channelName(c){ return c.canal === 'web' ? t('metric_channel_web') : c.canal === 'whatsapp' ? 'WhatsApp' : c.canal; }
   function redrawContacts(c){
     $('contatos').textContent = ''; contatos.forEach(desenharContato);

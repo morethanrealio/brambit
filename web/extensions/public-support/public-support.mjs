@@ -315,10 +315,13 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
     // segment (public-support-events.mjs inSegment): only some contacts.
     // waNumber: only the WhatsApp contacts who last wrote to that registered number
     // (wa-numbers.mjs), or, with null, to the installation's; undefined = every contact.
-    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null, waNumber } = {}) {
+    // chaves: only the contacts with one of these blind indexes (the phone filter: the address stays
+    // encrypted, so a number is found by its key, chaveDoContato); null without the filter.
+    async contatosDoDono(userId, agentId, { antes = null, limite = CONTATOS_POR_PAGINA, period = null, segment = null, waNumber, chaves = null } = {}) {
       const inPeriod = period ? `AND m.criado_em >= ($6::date::timestamp AT TIME ZONE $8) AND m.criado_em < (($7::date + 1)::timestamp AT TIME ZONE $8)` : '';
       const [some, sp] = segment ? inSegment(S, segment, period ? 9 : 6, 'c.id') : ['true', []];
       const onNumber = waNumber === undefined ? '' : `AND c.canal = 'whatsapp' AND c.wa_number ${waNumber ? `= $${(period ? 9 : 6) + sp.length}` : 'IS NULL'}`;
+      const onKeys = chaves ? `AND c.chave = ANY($${(period ? 9 : 6) + sp.length + (waNumber ? 1 : 0)}::text[])` : '';
       const { rows } = await pool.query(
         `SELECT c.id, c.canal, c.endereco, c.criado_em, ${period ? 'p.ultima' : 'c.ultima_em'} AS ultima_em, c.parado_em, c.bloqueado_em, c.wa_number,
                 CASE WHEN ${heldNow('c.')} THEN c.held_at END AS held_at, c.held_by, c.held_by_name,
@@ -329,9 +332,9 @@ export function createPublicoStore(pool, { S = 'mtr_harness', fuso = defaultTime
            ${period ? `JOIN LATERAL (SELECT max(m.criado_em) AS ultima FROM ${S}.public_messages m WHERE m.contact_id = c.id ${inPeriod}) p ON p.ultima IS NOT NULL` : ''}
            LEFT JOIN LATERAL (SELECT m.role, m.sent_by_name, left(m.content, $5) AS content FROM ${S}.public_messages m
                                WHERE m.contact_id = c.id ORDER BY m.id DESC LIMIT 1) last ON true
-          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR ${period ? 'p.ultima' : 'c.ultima_em'} < $3) AND ${some} ${onNumber}
+          WHERE c.agent_id = $1 AND a.user_id = $2 AND ($3::timestamptz IS NULL OR ${period ? 'p.ultima' : 'c.ultima_em'} < $3) AND ${some} ${onNumber} ${onKeys}
           ORDER BY ultima_em DESC LIMIT $4`, [agentId, userId, antes, Math.min(Math.max(1, limite | 0), CONTATOS_POR_PAGINA), LAST_MESSAGE_MAX * 2,
-          ...(period ? [period.from, period.to, fuso] : []), ...sp, ...(waNumber ? [waNumber] : [])]);
+          ...(period ? [period.from, period.to, fuso] : []), ...sp, ...(waNumber ? [waNumber] : []), ...(chaves ? [chaves] : [])]);
       return rows.map((r) => ({ id: r.id, canal: r.canal, endereco: decMaybe(r.endereco), criadoEm: r.criado_em, ultimaEm: r.ultima_em,
         paradoEm: r.parado_em, bloqueadoEm: r.bloqueado_em, mensagens: r.mensagens, conversations: r.conversations,
         ...(r.wa_number ? { waNumber: r.wa_number } : {}),

@@ -422,6 +422,24 @@ test('date filter: the list, its next page, the profile filter and the spreadshe
   assert.equal((await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&from=${day(1)}`)).status, 400);
 });
 
+test('phone filter: the list keeps one WhatsApp number\'s contact, typed with or without the country code, the ninth digit and punctuation', async (t) => {
+  const s = await setup(t);
+  const { ask, adminA, agA } = s;
+  const { contactA } = await twoClients(s);
+  const second = await s.contact(agA, '5511900000003');
+  const ids = async (q) => (await ask(adminA, 'GET', `/api/publico/contatos?agente=${agA}${q}`)).body.contatos.map((c) => c.id);
+
+  assert.deepEqual(await ids(''), [second, contactA]);
+  assert.deepEqual(await ids('&phone=5511900000003'), [second]);
+  assert.deepEqual(await ids('&phone=' + encodeURIComponent('(11) 90000-0003')), [second], 'without the country code, with punctuation');
+  assert.deepEqual(await ids('&phone=551100000003'), [second], 'without the ninth digit');
+  assert.deepEqual(await ids('&phone=5511900000003&days=7'), [second], 'with the period');
+  assert.deepEqual(await ids('&phone=5511999999999'), [], 'a number nobody wrote from');
+  assert.deepEqual(await ids('&phone=abc'), [second, contactA], 'no digits: no filter');
+  const csv = await ask(adminA, 'GET', `${PROFILES_CSV_PATH}?agent=${agA}&phone=5511900000003`);
+  assert.deepEqual(csv.body.replace(/^\ufeff/, '').trim().split('\r\n').map((l) => l.split('","').at(0)), ['"contact', '"5511900000003']);
+});
+
 test('number filter: with extra WhatsApp numbers, the list keeps only who wrote to one of them and names it on the row', async (t) => {
   const STORE = '700000000000001', GONE = '700000000000002';
   const s = await setup(t, { numbers: async () => [{ phoneId: STORE, label: 'Store 1' }],

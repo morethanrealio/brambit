@@ -10,7 +10,8 @@
 // change responds with 403. The ones that change state are POST and go through the server's global CSRF.
 import { readBody } from '../../http-body.mjs';
 import { webFieldsFromBody } from './public-web.mjs';
-import { AGENT_HOURLY_LIMIT_MAX, CONTATOS_POR_PAGINA, CONVERSATION_IDLE_MAX } from './public-support.mjs';
+import { AGENT_HOURLY_LIMIT_MAX, CONTATOS_POR_PAGINA, CONVERSATION_IDLE_MAX, chaveDoContato } from './public-support.mjs';
+import { waPhoneVariants } from '../../wa-phone.mjs';
 import { AGENT_PROMPT_KINDS, PROMPT_MAX, asEdit, textState } from './public-support-prompts.mjs';
 import { LINK_SITES_MAX, normalizeSite } from '../../links.mjs';
 import { METRICS_PATH, METRIC_DAYS, METRIC_RANGE_MAX, metricRange, todayIn } from './public-support-metrics.mjs';
@@ -55,6 +56,16 @@ const profileFilter = (url) => {
 const numberFilter = (url) => {
   const n = url.searchParams.get('number');
   return n === 'own' ? null : /^\d{5,30}$/.test(n ?? '') ? n : undefined;
+};
+// ?phone= (a WhatsApp number, as typed: with or without the country code, the ninth digit
+// and punctuation) → the contact keys store.contatosDoDono takes as chaves, null without the
+// filter. The address is encrypted, so the number is looked up by its blind index, exact only.
+const phoneFilter = (url) => {
+  const digits = String(url.searchParams.get('phone') ?? '').replace(/\D/g, '');
+  if (!digits) return null;
+  const numbers = new Set([digits]);
+  if (!digits.startsWith('55') && (digits.length === 10 || digits.length === 11)) numbers.add(`55${digits}`);
+  return [...new Set([...numbers].flatMap(waPhoneVariants).map((n) => chaveDoContato('whatsapp', n)))];
 };
 // ?days= or ?from=&to= (metricRange) → the period store.contatosDoDono takes, null without
 // one, false when it is not a period the server takes.
@@ -182,11 +193,11 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
   };
   // The assistant's contacts from the newest (or from before `antes`), page by page,
   // with their profiles: those `keep` takes, up to `max`, out of at most PROFILE_SCAN_MAX.
-  // period, waNumber: see store.contatosDoDono.
-  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity, period = null, waNumber } = {}) => {
+  // period, waNumber, chaves: see store.contatosDoDono.
+  const scanProfiles = async (acc, language, { antes = null, keep = () => true, max = Infinity, period = null, waNumber, chaves = null } = {}) => {
     const out = [];
     for (let seen = 0, cursor = antes; out.length < max && seen < PROFILE_SCAN_MAX;) {
-      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor, period, waNumber });
+      const page = await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: cursor, period, waNumber, chaves });
       for (const c of await withProfiles(acc, language, page)) if (keep(c) && out.length < max) out.push(c);
       if (page.length < CONTATOS_POR_PAGINA) break;
       seen += page.length; cursor = new Date(page.at(-1).ultimaEm).toISOString();
@@ -280,19 +291,19 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
   // Newest first, a page at a time; ?limit= for a shorter page (the dashboard's latest ones),
   // ?days= or ?from=&to= (metricRange) for only the contacts with messages in that period,
   // ?segment= (segmentOf) for only one side of the plugin's filter, ?number= (numberFilter)
-  // for only who wrote to one WhatsApp number.
+  // for only who wrote to one WhatsApp number, ?phone= (phoneFilter) for one number's contact.
   rota('GET', '/api/publico/contatos', async ({ res, url, user }) => {
     const acc = await agentAccess(user, url.searchParams.get('agente'));
     if (!acc || !(await moduleOn(acc, 'dashboard', 'conversations'))) return naoAchei(res);
     const antes = url.searchParams.get('antes');
     const quando = antes && !Number.isNaN(Date.parse(antes)) ? new Date(antes).toISOString() : null;
-    const language = pageLanguage(url), keep = profileFilter(url), waNumber = numberFilter(url);
+    const language = pageLanguage(url), keep = profileFilter(url), waNumber = numberFilter(url), chaves = phoneFilter(url);
     const period = periodFilter(url);
     if (period === false) return badPeriod(res);
     const { segment } = await segmentOf(acc, url, language);
     // With a profile filter, a page is the next contacts it keeps.
-    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA, period, waNumber })
-      : await withProfiles(acc, language, await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: quando, limite: Number(url.searchParams.get('limit')) || undefined, period, segment, waNumber }));
+    const contatos = keep ? await scanProfiles(acc, language, { antes: quando, keep, max: CONTATOS_POR_PAGINA, period, waNumber, chaves })
+      : await withProfiles(acc, language, await store.contatosDoDono(acc.ownerId, acc.agentId, { antes: quando, limite: Number(url.searchParams.get('limit')) || undefined, period, segment, waNumber, chaves }));
     // Who wrote to an extra number carries the name people here gave it.
     const labels = contatos.some((c) => c.waNumber) ? new Map((await numbers(acc.agentId)).map((n) => [n.phoneId, n.label])) : null;
     return send(res, 200, { contatos: contatos.map(({ waNumber: on, ...c }) => (labels?.get(on) ? { ...c, numberLabel: labels.get(on) } : c)) });
@@ -325,10 +336,10 @@ export function registrarRotasDoDono({ rotas, store, webStore, send, fail, tooMa
     const acc = await agentAccess(user, url.searchParams.get('agent'));
     if (!acc || !(await moduleOn(acc, 'conversations'))) return naoAchei(res);
     if (!canEdit(acc.role)) return forbidden(res);
-    const keep = profileFilter(url), waNumber = numberFilter(url), period = periodFilter(url);
+    const keep = profileFilter(url), waNumber = numberFilter(url), period = periodFilter(url), chaves = phoneFilter(url);
     if (period === false) return badPeriod(res);
-    const contatos = await scanProfiles(acc, pageLanguage(url), { ...(keep ? { keep } : {}), period, waNumber });
-    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep || !!period || waNumber !== undefined });
+    const contatos = await scanProfiles(acc, pageLanguage(url), { ...(keep ? { keep } : {}), period, waNumber, chaves });
+    await record(user, acc, 'profiles_exported', { rows: contatos.length, filtered: !!keep || !!period || waNumber !== undefined || !!chaves });
     res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="profiles-${acc.agentId}.csv"` });
     return res.end('\ufeff' + profilesCsv(contatos));
   });
