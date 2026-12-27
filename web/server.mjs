@@ -21,7 +21,7 @@ import { createScheduledDelivery } from './scheduled-delivery.mjs';
 import { createWhatsAppHeldDelivery, isListishText } from './whatsapp-held-delivery.mjs';
 import { createReminderExecutor } from './reminder-execution.mjs';
 import { reminderHistoryText } from './reminder-history.mjs';
-import { withConfirmationReceipt, createReactionConfirmationHandler, createRoutineConfirmationHandoff, chatButtonOptions, chatReply } from './channel-confirmation.mjs';
+import { withConfirmationReceipt, createReactionConfirmationHandler, createRoutineConfirmationHandoff, createUnseenCardWithdrawal, chatButtonOptions, chatReply } from './channel-confirmation.mjs';
 import { settleConfirmedTurn } from './confirmation-continuation.mjs';
 import { voiceReplyDelivered, markVoiceInput, voiceInputForDisplay } from './voice-input.mjs';
 import { createConfirmationSession, withConfirmationSession, currentConfirmationSession } from './confirmation-session.mjs';
@@ -6162,7 +6162,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     enabled:!noTools && !ephemeral && agentCategory !== 'grupo' && !['routine','onboard'].includes(kind) && !opts.confirmationRestore,
   });
   if (inventoryCalculation.enabled) registry.add(inventoryCalculation.tool);
-  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
+  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
   // noTools: generates text ONLY, with NO tool available to the model. Shielding for
   // flows that only draft (e.g. broadcast preview): even if the prompt says
   // "send it now", the model has no way to call enviar_mensagem/email/etc. Nothing
@@ -6750,13 +6750,13 @@ const telegramMgr = createTelegramManager({
 // WhatsApp channel: single shared number (WABA Cloud API). Passive webhook,
 // routes by phone -> user, active agent switchable via @name/menu. Each
 // agent uses one fixed "WhatsApp" thread (isolated history; shared user memory).
-const heldWhatsApp = createWhatsAppHeldDelivery(pool, { persist: (row, text) => persistProactiveToThread({ channel: 'whatsapp', ...row }, text) });
+const heldWhatsApp = createWhatsAppHeldDelivery(pool, { persist: (row, text) => persistProactiveToThread({ channel: 'whatsapp', ...row }, text), withdrawCards: createUnseenCardWithdrawal({ store: confirmationStore, getOrCreateThreadByTitle }) });
 const waHandler = createWhatsAppHandler({
   inbox:waInbox, heldDelivery: heldWhatsApp, avisoCanal: avisoCanal('WhatsApp'), publico: guestContacts.whatsapp,
   runConversation: async (agent, userId, message, images, files, extra = {}) => {
     const thread = await getOrCreateThreadByTitle({ agentId: agent.id, userId, title: 'WhatsApp' });
     // pollNewUserMsg = channel for the message that arrives mid-turn (see whatsapp.mjs).
-    return withConfirmationReceipt(thread.id, await runConversationInThread(agent, thread, userId, message, { kind: 'whatsapp', images, files, pollNewUserMsg: extra.pollNewUserMsg || null, confirmationTarget: extra.confirmationTarget, confirmationInputId:extra.confirmationInputId }));
+    return withConfirmationReceipt(thread.id, await runConversationInThread(agent, thread, userId, message, { kind: 'whatsapp', images, files, pollNewUserMsg: extra.pollNewUserMsg || null, confirmationTarget: extra.confirmationTarget, confirmationInputId:extra.confirmationInputId, turnNote:extra.turnNote }));
   },
   // Reaction 👍/👎 on a message: confirms/cancels the thread's pending action WITHOUT text.
   reactionConfirm: createReactionConfirmationHandler({

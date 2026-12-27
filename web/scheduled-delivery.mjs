@@ -138,10 +138,10 @@ export function createScheduledDelivery({
   // long text. Keep the content, send a short notice through the template and
   // let the person's reply release it formatted (web/whatsapp-held-delivery.mjs).
   // Null when it can go out as it is, or when the window is open or unknown.
-  async function holdOnWhatsApp(target, phone, content, notice, tracking) {
+  async function holdOnWhatsApp(target, phone, content, notice, { tracking, routineId } = {}) {
     if (!heldWhatsApp || !whatsappWindowOpen || !phone || !needsHolding(content, whatsappTemplateMax)) return null;
     try { if (await whatsappWindowOpen(phone) !== false) return null; } catch { return null; }
-    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, phone, body: content });
+    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, routineId, phone, body: content });
     let receipt;
     try {
       receipt = await sendWhatsAppProactive(phone, notice, { templateText: notice, retryUnknown: false, tracking });
@@ -277,7 +277,7 @@ export function createScheduledDelivery({
     if (r.channel === 'whatsapp' && !typed && !(body.length > 3500 && r.email) && heldWhatsApp && waEnabled()) {
       const link = await getWhatsAppLinkForUser(r.user_id);
       const held = link?.enabled === false ? null
-        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }));
+        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }), { routineId: r.id });
       // Held content reaches the chat only on release; a "yes" in the chat
       // must still find the routine's card meanwhile.
       if (held) { await handOffConfirmations?.(r, body); return held; }
@@ -336,7 +336,7 @@ export function createScheduledDelivery({
       if (!waEnabled()) throw deliveryFailure('WHATSAPP_NOT_CONFIGURED', 'WhatsApp não configurado.');
       const link = await getWhatsAppLinkForUser(rem.user_id);
       if (!link?.wa_phone || link.enabled === false) throw deliveryFailure('WHATSAPP_NOT_CONNECTED', 'WhatsApp não conectado.');
-      const held = await holdOnWhatsApp(rem, link.wa_phone, `${prefix}: ${text}`, heldNotice('reminder', rem.user_language, { summary: reminderSummary(text) }), tracking);
+      const held = await holdOnWhatsApp(rem, link.wa_phone, `${prefix}: ${text}`, heldNotice('reminder', rem.user_language, { summary: reminderSummary(text) }), { tracking });
       if (held) return held;
       const receipt = await sendWhatsAppProactive(link.wa_phone, `${prefix}: ${text}`, {
         retryUnknown: false, tracking,
