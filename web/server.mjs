@@ -105,7 +105,7 @@ import { HEALTH_GUARDRAIL } from './health-guardrail.mjs';
 import { createInventoryCalculationSession } from './inventory-calculation.mjs';
 import { ceilingBudgetForTurn } from './step-ceiling.mjs';
 import { explicitPermanentMemoryIntent } from './explicit-user-intent.mjs';
-import { jevEnabled, jevCodingControl, jevAppEmergency, jevAppFocus, jevPermanentMemory, jevFreshCheckClaim, jevCodingPromise } from './jev.mjs';
+import { jevEnabled, jevCodingControl, jevAppEmergency, jevAppFocus, jevPermanentMemory, jevFreshCheckClaim, jevCodingPromise, jevRoutineSilence } from './jev.mjs';
 import { routineExecutionInfo, routineExecutionText, routineChannelText } from './routine-execution.mjs';
 import { standaloneRefusal, refusalAcknowledgement, enforceFreshCheckClaims, judgeFreshCheckClaim, enforceRoutineEmailContract } from './turn-claim-guard.mjs';
 import { checkGrounding, groundingRetryPrompt, applyGroundingFallback } from './grounding-guard.mjs';
@@ -139,7 +139,7 @@ import { executeFlightMonitor, normalizeFlightMonitor } from './flight-monitor.m
 import { previousFlightObservation, recordFlightObservation } from './db.mjs';
 import { channelThreadTitle, channelMessagesSinceLastRun, routineChannelFeedbackBlock } from './routine-feedback.mjs';
 import { activeAdjustments, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools, ROUTINE_ADJUSTMENT_TOOLS, registerRoutineAdjustmentRoutes } from './routine-adjustments.mjs';
-import { routineExecutionFrame, routineFinalText, routineCutResult, routineReminderDeliveryConflict, routineVarietyBlock, ROUTINE_REMINDER_CONFLICT, ROUTINE_NO_NEWS } from './routine-delivery.mjs';
+import { routineExecutionFrame, judgeRoutineSilence, routineFinalText, routineCutResult, routineReminderDeliveryConflict, routineVarietyBlock, ROUTINE_REMINDER_CONFLICT, ROUTINE_NO_NEWS } from './routine-delivery.mjs';
 import { generateMessageDraft } from './message-draft.mjs';
 import { EMAIL_PAGINATION_RULE, trackEmailPagination } from './email-pagination.mjs';
 import { createEmailResearchSession } from './email-research-session.mjs';
@@ -6491,10 +6491,9 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     console.log(`[email_review] thread=${thread.id} status=${reviewed.status}`);
     if (reviewed.usage) usages.push(reviewed.usage);
   }
-  // Safety net: never let raw tool-call markup or a secret leak
-  // to the user/history (the provider's parser already tries to, this is the last filter).
-  // The citation-marker cleanup only kicks in if the turn called a tool that
-  // returns a source list. Without that, a "[1]" in the text is from the assistant or the owner.
+  // Safety net: never let raw tool-call markup or a secret leak to the user/history (the provider's
+  // parser already tries to, this is the last filter). The citation-marker cleanup only kicks in if the turn
+  // called a tool that returns a source list. Without that, a "[1]" in the text is from the assistant or the owner.
   text = sanitizeAssistantText(text, {
     comFontes: buscaNativa || Object.keys(toolCounts).some((n) => TOOLS_COM_FONTES.has(n)),
     fontes: fontesDoTurno, language: idiomaResposta, keep: ownerAppPasswords(messages, { kind, agentCategory }),
@@ -6504,6 +6503,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const diagAntesJev = text;
   text = await judgeFreshCheckClaim(text, { toolCounts, platformChecks, language:idiomaResposta, judge: jevEnabled() ? jevFreshCheckClaim : null });
   diag.corte('conferi_agora', diagAntesJev, text, { via: 'jev' });
+  text = await judgeRoutineSilence(text, { kind, channel: routineChannel, ownControl: routineOwnControl, task: [message, ...activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }).map((a) => a.text)].join('\n'), ...routineCheck, judge: jevEnabled() ? jevRoutineSilence : null });
   const routineFinal = routineFinalText(text, { kind, ...routineCheck, language: idiomaResposta });
   // Preserves the origin of the emptiness: memory receipts must not revive
   // only the silence requested by this validated protocol. Ordinary emptiness is distinct.
