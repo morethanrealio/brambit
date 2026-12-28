@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createScheduledDelivery } from '../web/scheduled-delivery.mjs';
 import { deliverCurationEdition } from '../web/curation-store.mjs';
 import { sendCurationChannel } from '../web/curation-delivery.mjs';
+import { channelThreadTitle } from '../web/routine-feedback.mjs';
 import { createRoutineExecutor, routineExecutionText } from '../web/routine-execution.mjs';
 
 const row = { id: 'routine-fixture', user_id: 'owner-fixture', agent_id: 'agent-fixture',
@@ -40,7 +41,11 @@ test('all three channels require real receipts for reminders and routines', asyn
     assert.equal(reminder.status, 'accepted');
     assert.equal(reminder.channel, channel);
     assert.ok(reminder.id);
-    assert.equal(h.calls.some(call => call[0] === 'persist'), false);
+    // The reminder is in the conversation the answer arrives in, as the person saw it.
+    const persisted = h.calls.filter(call => call[0] === 'persist');
+    assert.deepEqual(persisted.map(call => call[2]), ['⏰ Lembrete: Synthetic reminder']);
+    assert.equal(channelThreadTitle(persisted[0][1]), { email: '📧 ⏰ Lembrete: Synthetic reminder', telegram: 'Telegram', whatsapp: 'WhatsApp' }[channel]);
+    assert.deepEqual([persisted[0][1].agent_id, persisted[0][1].user_id], [row.agent_id, row.user_id]);
     const routine = await h.deliverRoutine({ ...row, channel }, 'Synthetic report');
     assert.equal(routine.status, 'accepted');
     assert.equal(routine.channel, channel);
@@ -177,10 +182,10 @@ test('reminder and routine wrappers follow the owner language; pt-BR stays byte-
     const base = { ...row, user_name: 'Ana Souza', user_language };
     const h = harness();
     await h.deliverReminder({ ...base, channel: 'telegram' });
-    assert.equal(h.calls.at(-1)[3], lembrete);
+    assert.equal(h.calls.at(-2)[3], lembrete);
     await h.deliverReminder({ ...base, channel: 'email' });
-    assert.equal(h.calls.at(-1)[1].subject, lembrete.replace(': ', ': '));
-    assert.ok(h.calls.at(-1)[1].text.startsWith(oi + '\n\n'));
+    assert.equal(h.calls.at(-2)[1].subject, lembrete.replace(': ', ': '));
+    assert.ok(h.calls.at(-2)[1].text.startsWith(oi + '\n\n'));
     await h.deliverRoutine({ ...base, channel: 'email' }, 'Synthetic report');
     assert.ok(h.calls.at(-2)[1].text.startsWith(oi + '\n\n'));
     const hl = harness();
@@ -188,6 +193,16 @@ test('reminder and routine wrappers follow the owner language; pt-BR stays byte-
     const aviso = hl.calls.find(c => c[0] === 'telegram')[3];
     assert.ok(aviso.includes(longo), `${user_language}: ${aviso}`);
   }
+});
+
+test('a long e-mail reminder is filed under the subject it was sent with', async () => {
+  const h = harness();
+  const message = 'Synthetic reminder that does not fit in the subject line of the message';
+  await h.deliverReminder({ ...row, message, channel: 'email' });
+  const [[, email], [, target, text]] = h.calls;
+  assert.equal(email.subject, '⏰ Lembrete');
+  assert.equal(target.title, email.subject);
+  assert.equal(text, `⏰ Lembrete: ${message}`);
 });
 
 test('a list reminder outside the WhatsApp window is held behind a notice', async () => {
@@ -203,6 +218,8 @@ test('a list reminder outside the WhatsApp window is held behind a notice', asyn
     const res = await h.deliverReminder({ ...row, message: list, channel: 'whatsapp', user_language: 'en' });
     assert.equal(res.status, 'accepted');
     const sent = h.calls.find(c => c[0] === 'whatsapp')[2];
+    // Held: only the notice is in the conversation; the release writes the content.
+    assert.deepEqual(h.calls.filter(c => c[0] === 'persist').map(c => c[2]), [sent]);
     if (open) { assert.ok(sent.includes('• milk')); continue; }
     assert.ok(held[0].body.includes('• bread\n• milk'));
     assert.ok(!sent.includes('• milk') && sent.includes('Shopping:'), sent);

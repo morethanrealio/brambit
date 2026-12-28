@@ -48,7 +48,7 @@ test('real sender and SQL reconcile callbacks without another HTTP send', async 
   const accept = id => async () => ({ ok: true, status: 200, json: async () => ({ messages: [{ id }] }) });
   const reject = code => async () => ({ ok: false, status: 400, json: async () => ({ error: { message: String(code) } }) });
   const delivery = createScheduledDelivery({ waEnabled: () => true,
-    getWhatsAppLinkForUser: async () => ({ wa_phone: phone }), sendWhatsAppProactive });
+    getWhatsAppLinkForUser: async () => ({ wa_phone: phone }), sendWhatsAppProactive, persistProactiveToThread: async () => {} });
   const executor = createReminderExecutor(f.store, { deliver: delivery.deliverReminder });
   const history = async r => (await f.store.listOccurrences(f.userId, r.id))[0];
   const status = (request, id, state = 'delivered', recipient = phone) => ({
