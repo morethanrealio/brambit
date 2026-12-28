@@ -148,6 +148,15 @@ person writing (a routine's own conversation, a webhook, a team assistant's
 channel) keeps the plain line: a new kind of conversation like those goes in
 `personWritesHere`.
 
+## When each message was written
+
+Messages in `threads.history` carry `at` (ISO), stamped once when they are saved
+(`web/message-clock.mjs`); older ones have none and are left as they are. The date
+reaches the model only in the copy sent to it (`messagesForModel` in `runAgent`)
+and in what the summarizer reads, never in the stored or shown text. Code that
+adds a message to a conversation goes through `appendThreadMessage` or
+`mergeThreadHistory` (`web/thread-history.mjs`), or the model will not know its day.
+
 ## Deferred tool groups
 
 Rare suites (`cofre`, `espacos`, `skills`, `codigo`) stay out of a turn's
