@@ -157,6 +157,16 @@ and in what the summarizer reads, never in the stored or shown text. Code that
 adds a message to a conversation goes through `appendThreadMessage` or
 `mergeThreadHistory` (`web/thread-history.mjs`), or the model will not know its day.
 
+## When the reply says it recorded something
+
+`web/action-evidence.mjs` checks "I noted it" against the receipts of the turn. With
+no receipt, the model first gets one short run to record what it said, unseen by
+the person (`web/unkept-record.mjs`); only then is an unproven sentence cut. That run
+offers just the memory, list and reminder tools named there: never add one that
+reaches another person. A new tool that records something for the person needs a
+receipt in `action-evidence.mjs`, or a place in its `NOTED` set, or its true
+sentences are cut and the record is made twice.
+
 ## Deferred tool groups
 
 Rare suites (`cofre`, `espacos`, `skills`, `codigo`) stay out of a turn's

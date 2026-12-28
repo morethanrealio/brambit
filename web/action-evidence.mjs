@@ -263,6 +263,9 @@ function receipt(name, args, out) {
       if (name === 'memoria_escrever' && /^Página "[^"]+" salva\.$/.test(raw)) {
         return { ...base, state:'saved', id:`memory:${page}` };
       }
+      // The tool says it wrote nothing: a certain failure, not a doubt. The call
+      // that worked right after it is its redo.
+      if (/^(?:Nada gravado \(|Nada pra anotar:|Recusado:)/.test(raw)) return { ...base, state:'failed', notExecuted:true };
       return base;
     }
     const e = d?.action_evidence;
@@ -392,6 +395,10 @@ const foldText = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 // reached, so it does not widen the claim classifier for normal replies.
 const SHEET_CONTEXT = /\b(?:planilhas?|planillas?|spreadsheets?|xlsx|abas?|biblioteca|library|versao|versoes|version|versions)\b/;
 const RECORD_WORD = /\b(?:anotei|registrei|regist[r]?amos|agendei|guardei|salvei|memorizei|criei|(?:anotad|registrad|agendad|programad|guardad|salv)[oa]s?|noted|saved|stored|scheduled|registered)\b/;
+// What the assistant keeps for the person, inside their own account.
+const RECORDS = new Set(['memory', 'list', 'reminder']);
+// A saved file is not one of them, and a note about it must not prove that it was saved.
+const FILE_CONTEXT = /\b(?:arquivos?|documentos?|pdfs?|fotos?|imagens?|pastas?|drive|files?|documents?|photos?|images?|folders?)\b/;
 const SEND_WORD = /\b(?:enviei|enviamos|mandei|encaminhei|enviad[oa]s?|sent)\b/;
 function claimFamily(line, authenticatedEmailSources, toolText = []) {
   const fold = text => foldText(text).replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, ' ');
@@ -447,7 +454,7 @@ function claimFamily(line, authenticatedEmailSources, toolText = []) {
   // anotado"); a real record receipt of another kind still proves it and
   // replaces the sentence.
   const loose = (family === 'message' || family === 'memory' && !memoryNoun) && RECORD_WORD.test(t) && !SEND_WORD.test(t);
-  return { family, loose };
+  return { family, loose, kind:claim.kind };
 }
 // "Anotei" is this turn's action; "já está anotado" is state. Reading the
 // record only proves the state: an "anotei" without registrar_evento still gets cut.
@@ -472,6 +479,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
   const turnKey = randomUUID();
   const toolText = [];
   let noted = false;
+  let unproven = null; // collects during unproven(), below
   let toolChars = 0;
   let onDroppedClaim = null, onHiddenAttempt = null; // TEMPORARY: diagnosticoDosFiltros port
   const w = words[languageKey(language)];
@@ -526,7 +534,8 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
         && ((e.family === 'list' && e.id && sameList(e, l)) || (subjectKey(e) && subjectKey(l) === subjectKey(e))));
       // A call refused before running whose corrected call (same tool) went
       // through later in the turn, or now waits on the confirmation card.
-      const corrected = (e, i) => e.notExecuted && entries.slice(i + 1).some(l => l.tool === e.tool && !['unknown','failed'].includes(l.state));
+      // The two memory tools save the same thing, so one redoes the other.
+      const corrected = (e, i) => e.notExecuted && entries.slice(i + 1).some(l => (l.tool === e.tool || e.family === 'memory' && l.family === 'memory') && !['unknown','failed'].includes(l.state));
       const hiddenBy = (e, i) => e.state !== 'failed' ? '' : recreated(e, i) ? 'recreated' : redoneLater(e, i) ? 'redone' : corrected(e, i) ? 'corrected' : '';
       const visible = entries.map((e, i) => ({ e, rule:hiddenBy(e, i) })).filter(v => !(proposalShown && v.e.state === 'pending'));
       const shown = visible.filter(v => !v.rule).map(v => v.e);
@@ -656,6 +665,8 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
             && (e.family === f || (['memory','list'].includes(f) && ['memory','list','tracker'].includes(e.family))
               || (claim.loose && ['memory','list','tracker','reminder'].includes(e.family)) || (f === 'reminder' && e.tool === 'enviar_mensagem')));
           if (allUsed(es)) { afterReceipt = true; return ''; }
+          if (unproven && claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted)
+            && !FILE_CONTEXT.test(foldText(part)) && !SHEET_CONTEXT.test(foldText(part))) unproven.push({ sentence:part, family:f });
           if (es.length) return speak(es, part);
           // The edit truly happened this turn: a confirmation that names the
           // spreadsheet (or its archived previous version) is true, so keep the
@@ -694,6 +705,14 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
       return final || (!proposalShown && (hadLegacyUnknown || droppedClaim) ? receiptAbove || w.unknown : '');
     },
     get entries() { return entries.map(e => ({...e})); },
+    // The sentences saying we recorded something that finish() would cut, or
+    // answer with a failure (unkept-record.mjs). Changes nothing, reports nothing.
+    unproven(text, opts) {
+      const observers = [onDroppedClaim, onHiddenAttempt], found = unproven = [];
+      onDroppedClaim = onHiddenAttempt = null;
+      try { this.finish(text, opts); } finally { [onDroppedClaim, onHiddenAttempt] = observers; unproven = null; }
+      return found;
+    },
     observeDroppedClaims(fn) { onDroppedClaim = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port
     observeHiddenAttempts(fn) { onHiddenAttempt = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port
   };

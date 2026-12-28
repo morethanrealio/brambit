@@ -141,7 +141,7 @@ test('a note the memory already had is a stable success, not a doubt', () => {
   // Any other answer that wrote nothing still proves nothing.
   const j = createActionJournal();
   reminder(j); j.toolResult({ name:'memoria_anotar', args:{ pagina:'perfil' } }, 'Nada gravado (corrigir:ancora).');
-  assert.match(j.finish('Pronto.'), /Não consegui confirmar/);
+  assert.match(j.finish('Pronto.'), /não foi concluída/);
 });
 
 // The reconciler may correct the line of the fact instead of redefining the key:
@@ -156,8 +156,8 @@ test('a fact corrected in place on its page counts as saved', () => {
   assert.equal(state({ feitas:['fix(perfil)'] }), 'saved');
   assert.equal(state({ feitas:['add(perfil)'], fatos:['corrida_domingo'] }), 'saved');
   // Another line changed, the fact itself did not.
-  assert.equal(state({ feitas:['fix(casa)'], puladas:['definir:nao_gravado(corrida_domingo)'] }), 'unknown');
-  assert.equal(state({ puladas:['fix:ancora_nao_encontrada'] }), 'unknown');
+  assert.equal(state({ feitas:['fix(casa)'], puladas:['definir:nao_gravado(corrida_domingo)'] }), 'failed');
+  assert.equal(state({ puladas:['fix:ancora_nao_encontrada'] }), 'failed');
 });
 
 // 2026-11-30: "Registrei a correção no log" with no tool call went out as is.

@@ -102,6 +102,7 @@ import { makeDeepSeekFlash, DEEPSEEK_AGENT_MODEL } from '../core-proto/deepseek/
 import { withDeepSeek, selectedDeepSeek, isDeepSeekTurn } from '../core-proto/deepseek/scope.mjs';
 import { GEMINI_COMPARISON_ID, GEMINI_COMPARISON_MODEL, withGeminiComparison, isGeminiComparison } from '../core-proto/deepseek/comparison.mjs';
 import { actionResult, routineActionFailure, renderCompletedActions, createActionJournal, ACTION_EVIDENCE_POLICY } from './action-evidence.mjs';
+import { recordWhatWasSaid } from './unkept-record.mjs';
 import { HEALTH_GUARDRAIL } from './health-guardrail.mjs';
 import { createInventoryCalculationSession } from './inventory-calculation.mjs';
 import { ceilingBudgetForTurn } from './step-ceiling.mjs';
@@ -6290,6 +6291,13 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const diag = pecas.diagnosticoDosFiltros?.({ userId, agentId: agent.id, threadId: thread.id, origem: kind === 'routine' ? 'rotina' : 'chat', toolCounts, saidas: groundingPool, estado: () => ({ buscaNativa }) }) ?? { removidas: [], corte() {} };
   searchCoverage.observeEmailGuard((a, d) => diag.corte('email_cobertura', a, d));
   actionJournal.observeDroppedClaims((frase, familia) => diag.removidas.push({ frase, familia })).observeHiddenAttempts((a, d, extra) => diag.corte('hidden_attempt', a, d, extra));
+  const turnToolResult = (call, out) => {
+    curationEvidence?.observe(call,out);
+    const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
+    const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
+    coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
+    return r;
+  };
   let approvedResult=null;
   if(approvedAppContinuation){
     approvedResult=activeRegistry.map?.has('construir_app')?await activeRegistry.run('construir_app',approvedAppContinuation):{ok:false,error:'A política atual não permite executar esta tarefa.'};
@@ -6308,13 +6316,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     allowCreditFailover: usePrimaryLLM && primaryIsTogetherFlash() && !forcedProvider && !isDeepSeekTurn() && !isGeminiComparison(),
     system: systemFor(agent, { tools: activeRegistry.defs, mediaLibrary, subdomain, project: activeProject, appsManual, language: userLang }) + ACTION_EVIDENCE_POLICY,
     control:{beforeAnswer:()=>inventoryCalculation.beforeAnswer(),afterTool:({call,out})=>['codar','construir_app'].includes(call.name)&&out?.programming_job?{stop:'coding_job',text:out.text}:undefined},
-    transformToolResult: (call, out) => {
-      curationEvidence?.observe(call,out);
-      const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
-      const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
-      coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
-      return r;
-    },
+    transformToolResult: turnToolResult,
     userInput: userInputForModel, images, history: histParaModelo, messagesForModel: clock.forModel, maxSteps: effectiveMaxSteps, ceilingRetry: stepCeiling.ceilingRetry,
     // Message that arrives mid-turn (today only WhatsApp provides this channel).
     pollNewUserMsg: async () => appPendingInputs.shift() || await pollNewUserMsgAtSafeBoundary?.(),
@@ -6415,13 +6417,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
             userInput: groundingRetryPrompt(groundingFindings, idiomaResposta),
             history: messages, maxSteps: 4,
             retainedToolResult: curationEvidence ? retainedCurationToolResult : null,
-            transformToolResult: (call, out) => {
-              curationEvidence?.observe(call,out);
-              const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
-              const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
-              coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
-              return r;
-            },
+            transformToolResult: turnToolResult,
             onEvent: (ev) => { if (ev?.type === 'tool_call' && ev.name) toolCounts[ev.name] = (toolCounts[ev.name] || 0) + 1; },
           });
         } catch (e) { console.error('[freio_fundamentacao] repasse falhou:', e?.message ?? e); }
@@ -6547,7 +6543,11 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const pendingCards = confirmationSession && presentPendingCards(text, confirmationSession, { journal: actionJournal.entries, toolCounts });
   if (pendingCards) { diag.corte('acao_pendente', text, pendingCards.text); text = pendingCards.text; }
   const deterministicConfirmation = confirmationSession ? pendingCards.card : peekPending(thread.id)?.confirmationText;
-  const diagAntesJournal = text;
+  // "Anotei" with nothing recorded: it is recorded now, before the journal checks the sentence.
+  const diagAntesJournal = text, unkept = termination === 'completed' && !curationResult ? actionJournal.unproven(text, { authenticatedEmailSources:searchCoverage.emailSourceLinks() }) : [];
+  if (unkept.length) messages = await recordWhatWasSaid(unkept, { provider, tools:guardedRegistry, messages, messagesForModel:clock.forModel, transformToolResult:turnToolResult,
+    system: systemFor(agent, { tools: activeRegistry.defs, mediaLibrary, subdomain, project: activeProject, appsManual, language: userLang }) + ACTION_EVIDENCE_POLICY,
+    usages, countTools:bumpToolCalls, where:`thread=${thread.id} agent=${agent.id}` });
   text = actionJournal.finish(text, { termination, authenticatedEmailSources:searchCoverage.emailSourceLinks(), suppressRoutineMemoryReceipts: routineNoNews, proposalShown: Boolean(deterministicConfirmation) });
   if (diag.removidas.length) diag.corte('ja_fiz_sem_prova', diagAntesJournal, text, { removidas: diag.removidas, recibos: actionJournal.entries });
   text = appBuildJournal.finish(text, { proposalShown: Boolean(deterministicConfirmation) });

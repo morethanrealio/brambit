@@ -1,0 +1,55 @@
+// The reply says "anotei" and the turn has no record of it (2026-11-30: "Registrei a
+// correção no log", with nothing written). Before the sentence is cut
+// (action-evidence.mjs), the model gets one short run to record what it said. The
+// reply itself is not rewritten and the person sees none of this: what the run
+// writes is the proof that keeps the sentence, and without it the cut stands.
+import { runAgent as agentLoop } from '../core-proto/core.mjs';
+
+// Only what stays in the person's own account. A message, an e-mail or anything that
+// reaches somebody else is never sent because a sentence said so, nor is a memory
+// page rewritten.
+const TOOLS = {
+  memory: ['memoria_listar', 'memoria_ler', 'memoria_buscar', 'memoria_anotar', 'memoria_atualizar',
+    'registrar_evento', 'consultar_evento', 'listar_trackers', 'note_routine_adjustment', 'jornada_anotar'],
+  list: ['consultar_listas', 'criar_lista', 'editar_lista'],
+  reminder: ['listar_lembretes', 'criar_lembrete', 'editar_lembrete', 'cancelar_lembrete'],
+};
+const READS = /^(?:listar|consultar)_|^memoria_(?:listar|ler|buscar)$/;
+
+const request = claims => `(System check, not a message from the person. Your reply above was not delivered yet. It says you recorded something, and no tool of this turn recorded it:
+${claims.map(c => `- ${JSON.stringify(c.sentence.trim().slice(0, 400))}`).join('\n')}
+If the sentence tells the person that you kept something for them (a fact in memory, a dated record, an item in a list, a reminder), do it now with the tools you have here, with exactly what this conversation says. When a value, date or time that it needs was never said, do not make it up: record nothing.
+Record nothing either when the sentence is part of a story or of a text you wrote for the person, when it quotes or reports what someone else, another system or another tool did, or when it is about a file.
+Before a dated record or a reminder, look if it is already there, and do not create it twice. A fact that may already be in memory still goes through memoria_anotar, which recognizes it and does not repeat it.
+Your reply goes out as it is: do not rewrite it and do not ask anything. When you are done, or if there is nothing to record, answer only OK.)`;
+
+// claims: actionJournal.unproven(text). Returns the history of the turn, with what was
+// recorded placed before the reply, or the same history when nothing was.
+export async function recordWhatWasSaid(claims, { provider, tools, system, messages, messagesForModel, transformToolResult, usages, countTools, where = '', runAgent = agentLoop }) {
+  const names = new Set(claims.flatMap(c => TOOLS[c.family] || []));
+  const defs = names.size ? tools.defs.filter(d => names.has(d.name)) : [];
+  if (!defs.some(d => !READS.test(d.name))) return messages;
+  const offered = new Set(defs.map(d => d.name)), counts = {};
+  let result = null, outcome = 'nothing_recorded';
+  try {
+    result = await runAgent({
+      provider, system, messagesForModel, transformToolResult, history: messages, userInput: request(claims),
+      maxSteps: 4, salvage: false,
+      tools: { defs, providerFallbackSafe: name => tools.providerFallbackSafe(name),
+        run: (name, args) => offered.has(name) ? tools.run(name, args) : `ERRO: "${name}" is not available in this check. Nothing was done.` },
+      onEvent: ev => { if (ev?.type === 'tool_call' && offered.has(ev.name)) counts[ev.name] = (counts[ev.name] || 0) + 1; },
+    });
+    usages?.push(...(result.usages || []));
+  } catch (e) { outcome = 'error'; console.error('[unkept_record]', e?.message ?? e); }
+  if (Object.keys(counts).length) countTools?.(counts)?.catch?.(e => console.error('[toolcalls]', e?.message ?? e));
+  const wrote = Object.keys(counts).filter(n => !READS.test(n));
+  if (wrote.length) outcome = 'called';
+  console.log(`[unkept_record] ${where} claims=${claims.length} outcome=${outcome} tools=${Object.keys(counts).join(',') || '-'}`);
+  if (!result || !wrote.length) return messages;
+  // Only the calls stay in the history. The request and the words around it do not: the
+  // person never saw them, and the next turn should read a record followed by its reply.
+  const calls = result.messages.slice(messages.length + 1).filter(m => m.role === 'tool' || m.toolCalls?.length)
+    .map(m => m.toolCalls ? { ...m, content: '' } : m);
+  const reply = messages.findLastIndex(m => m.role === 'assistant' && !m.toolCalls?.length);
+  return reply < 0 ? messages : [...messages.slice(0, reply), ...calls, ...messages.slice(reply)];
+}
