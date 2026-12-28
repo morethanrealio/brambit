@@ -340,8 +340,11 @@ function reportedDocumentStatus(t) {
 // enviado pela loja", "o material guardado") describes, it does not claim. Neither
 // does a negated clause ("não mandei", "nada foi guardado", "sem link
 // registrado"), a question or a condition ("se cancelado").
-const FIRST_PERSON = /^(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei)$/;
+const FIRST_PERSON = /^(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei|adicionei|acrescentei|coloquei|gravei)$/;
 const ACTION_WORD = /\b(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei|(?:cancelad|remarcad|enviad|agendad|registrad|programad|salv|guardad|anotad)[oa]s?|sent|registered|scheduled|saved|stored|noted)\b/g;
+// Said of a record, but also of too many other things to cut a sentence for them
+// ("documento criado com a lista de convidados"): see recordHint.
+const RECORD_ALSO = /\b(?:adicionei|acrescentei|coloquei|gravei|(?:adicionad|acrescentad|incluid|gravad|registrad|criad)[oa]s?|added|created|recorded)\b/g;
 const CLAUSE_BREAK = /[,;()[\]·|]|:(?=\s|$)|\s[—–-]\s|\s(?:mas|porem|but)\s|[.!?](?=\s|$)/;
 const COPULA = String.raw`foi|foram|esta|estao|ta|tao|ficou|ficaram|ja|deixei|deixamos|was|were|is|are|been`;
 const ADVERB = String.raw`tudo|todos?|todas?|devidamente|certinho|direitinho|bem|ja|sim|agora|mesmo|tambem|also|already|just|all|successfully`;
@@ -356,8 +359,8 @@ const leadIn = s => {
   for (let m; (m = rest.match(INTERJECTION));) rest = rest.slice(m[0].length).replace(/^[^a-z0-9]+/, '');
   return rest;
 };
-function assertedAction(t) {
-  for (const m of t.matchAll(ACTION_WORD)) {
+function assertedAction(t, words = ACTION_WORD) {
+  for (const m of t.matchAll(words)) {
     const clauses = t.slice(0, m.index).split(CLAUSE_BREAK);
     const head = clauses.pop();
     const after = t.slice(m.index + m[0].length);
@@ -399,15 +402,16 @@ const RECORD_WORD = /\b(?:anotei|registrei|regist[r]?amos|agendei|guardei|salvei
 const RECORDS = new Set(['memory', 'list', 'reminder']);
 // A saved file is not one of them, and a note about it must not prove that it was saved.
 const FILE_CONTEXT = /\b(?:arquivos?|documentos?|pdfs?|fotos?|imagens?|pastas?|drive|files?|documents?|photos?|images?|folders?)\b/;
+const NOT_OURS = /^(?:\W)*(?:se\b|if\b|si\b|nao\b|not\b|no\b|voce\b|you\b|ela\b|ele\b)/;
+const unquoted = text => foldText(text).replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, ' ');
 const SEND_WORD = /\b(?:enviei|enviamos|mandei|encaminhei|enviad[oa]s?|sent)\b/;
 function claimFamily(line, authenticatedEmailSources, toolText = []) {
-  const fold = text => foldText(text).replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, ' ');
-  const visible = fold(line.replace(ACTION_URL, ' '));
+  const visible = unquoted(line.replace(ACTION_URL, ' '));
   const own = ownActionClaim(visible);
   // Source labels are not part of the reported action. But "Enviei [o
   // e-mail]" is still a claim of ours and keeps its object for the check.
-  const t = own ? visible : fold(line.replace(/\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)/g, ' ').replace(ACTION_URL, ' '));
-  if (/^(?:\W)*(?:se\b|if\b|si\b|nao\b|not\b|no\b|voce\b|you\b|ela\b|ele\b)/.test(t)) return null;
+  const t = own ? visible : unquoted(line.replace(/\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)/g, ' ').replace(ACTION_URL, ' '));
+  if (NOT_OURS.test(t)) return null;
   const urls = (line.match(ACTION_URL) || []).map(url => url.replace(/[.,;:!?]+$/, ''));
   const citedObserved = urls.some(url => authenticatedEmailSources.has(url));
   // A findings line that cites an observed message reports the source's
@@ -456,6 +460,17 @@ function claimFamily(line, authenticatedEmailSources, toolText = []) {
   const loose = (family === 'message' || family === 'memory' && !memoryNoun) && RECORD_WORD.test(t) && !SEND_WORD.test(t);
   return { family, loose, kind:claim.kind };
 }
+// "Lembrete criado: pagar a luz", "Adicionei leite na lista", "Registrado: 6 km" say
+// the same as "anotei", in words claimFamily leaves alone. They only make the model
+// check (unkept-record.mjs), and are cut when it tried to record and could not.
+function recordHint(line, usedTools) {
+  const t = unquoted(line.replace(ACTION_URL, ' ')).replace(/[*_~]/g, '');
+  if (/^\W*(?:combinado|feito|fechado|pronto|done)\W+(?:(?:o|um|seu|the|your|a) )?(?:lembrete|reminder)\b/.test(t)) return 'reminder';
+  const claim = !NOT_OURS.test(t) && assertedAction(t, RECORD_ALSO);
+  if (!claim || claim.kind === 'state') return null;
+  return /\b(?:lista|list|checklist)\b/.test(t) ? 'list' : /\b(?:lembretes?|reminders?|recordatorios?)\b/.test(t) ? 'reminder'
+    : /\b(?:memoria|memory)\b/.test(t) || claim.kind === 'ack' && !usedTools && /\b(?:registrad|gravad|recorded)/.test(t) ? 'memory' : null;
+}
 // "Anotei" is this turn's action; "já está anotado" is state. Reading the
 // record only proves the state: an "anotei" without registrar_evento still gets cut.
 function actionNow(line) {
@@ -480,6 +495,8 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
   const toolText = [];
   let noted = false;
   let unproven = null; // collects during unproven(), below
+  let alreadyThere = false;
+  const hints = new Map(); // sentences only recordHint saw, until settle()
   let toolChars = 0;
   let onDroppedClaim = null, onHiddenAttempt = null; // TEMPORARY: diagnosticoDosFiltros port
   const w = words[languageKey(language)];
@@ -656,7 +673,13 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
           // A piece of the receipt echoed by the model right after the real
           // receipt: it's a duplicate, not content. Gone.
           if (afterReceipt && RECEIPT_FIELD.test(part)) return '';
-          const claim = claimFamily(part, observedEmailSources, toolText);
+          let claim = claimFamily(part, observedEmailSources, toolText);
+          const isFile = FILE_CONTEXT.test(foldText(part)) || SHEET_CONTEXT.test(foldText(part));
+          if (!claim && unproven && !noted && !isFile && shown.every(e => ['failed','found'].includes(e.state))) {
+            const family = recordHint(part, toolText.length > 0);
+            if (family) { hints.set(part, family); unproven.push({ sentence:part, family }); }
+          }
+          if (!claim && !unproven && hints.has(part)) claim = { family:hints.get(part), loose:true, kind:'own' };
           if (!claim) { afterReceipt = false; return part; }
           const f = claim.family;
           // Never keeps the destination/object invented by the model:
@@ -665,8 +688,8 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
             && (e.family === f || (['memory','list'].includes(f) && ['memory','list','tracker'].includes(e.family))
               || (claim.loose && ['memory','list','tracker','reminder'].includes(e.family)) || (f === 'reminder' && e.tool === 'enviar_mensagem')));
           if (allUsed(es)) { afterReceipt = true; return ''; }
-          if (unproven && claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted)
-            && !FILE_CONTEXT.test(foldText(part)) && !SHEET_CONTEXT.test(foldText(part))) unproven.push({ sentence:part, family:f });
+          if (unproven && claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted) && !isFile) unproven.push({ sentence:part, family:f });
+          if (alreadyThere && RECORDS.has(f) && es.every(e => ['failed','found'].includes(e.state))) { afterReceipt = false; return part; }
           if (es.length) return speak(es, part);
           // The edit truly happened this turn: a confirmation that names the
           // spreadsheet (or its archived previous version) is true, so keep the
@@ -706,12 +729,17 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
     },
     get entries() { return entries.map(e => ({...e})); },
     // The sentences saying we recorded something that finish() would cut, or
-    // answer with a failure (unkept-record.mjs). Changes nothing, reports nothing.
+    // answer with a failure (unkept-record.mjs). Reports nothing.
     unproven(text, opts) {
       const observers = [onDroppedClaim, onHiddenAttempt], found = unproven = [];
       onDroppedClaim = onHiddenAttempt = null;
       try { this.finish(text, opts); } finally { [onDroppedClaim, onHiddenAttempt] = observers; unproven = null; }
       return found;
+    },
+    // What that check found, before finish().
+    settle(outcome) {
+      if (outcome === 'already_there') alreadyThere = true;
+      if (['already_there','not_a_record'].includes(outcome)) hints.clear();
     },
     observeDroppedClaims(fn) { onDroppedClaim = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port
     observeHiddenAttempts(fn) { onHiddenAttempt = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port

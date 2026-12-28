@@ -165,7 +165,9 @@ the person (`web/unkept-record.mjs`); only then is an unproven sentence cut. Tha
 offers just the memory, list and reminder tools named there: never add one that
 reaches another person. A new tool that records something for the person needs a
 receipt in `action-evidence.mjs`, or a place in its `NOTED` set, or its true
-sentences are cut and the record is made twice.
+sentences are cut and the record is made twice. Words that also say
+other things ("created", "added") only start the run (`recordHint`): their sentence is
+cut only when the run could not record it.
 
 ## Deferred tool groups
 

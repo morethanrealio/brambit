@@ -10,7 +10,7 @@ const done = { stop:'end', text:'OK' };
 
 async function turn(reply, script, { outputs = {}, before = [] } = {}) {
   const ran = [], seen = [], usages = [], counted = [], journal = createActionJournal(), tools = new ToolRegistry();
-  const out = { memoria_ler:'- Likes tea', memoria_anotar:'Memória atualizada: add:perfil', enviar_mensagem:'sent', memoria_escrever:'Página "perfil" salva.', ...outputs };
+  const out = { listar_lembretes:'[]', criar_lembrete:'{"ok":false,"error":"No channel here."}', memoria_ler:'- Likes tea', memoria_anotar:'Memória atualizada: add:perfil', enviar_mensagem:'sent', memoria_escrever:'Página "perfil" salva.', ...outputs };
   for (const name of Object.keys(out)) tools.add({ name, parameters:{ type:'object', properties:{} },
     run:async () => { ran.push(name); if (out[name] instanceof Error) throw out[name]; return out[name]; } });
   for (const [name, text] of before) journal.toolResult({ name, args:{} }, text);
@@ -22,7 +22,7 @@ async function turn(reply, script, { outputs = {}, before = [] } = {}) {
   } };
   const messages = [{ role:'user', content:'I like coffee' }, { role:'assistant', content:reply }];
   const history = await recordWhatWasSaid(journal.unproven(reply), { provider, tools, system:'Synthetic', messages,
-    transformToolResult:(c, o) => journal.toolResult(c, o), usages, countTools:c => { counted.push(c); } });
+    transformToolResult:(c, o) => journal.toolResult(c, o), usages, settle:journal.settle, countTools:c => { counted.push(c); } });
   return { ran, seen, usages, counted, history, messages, text:journal.finish(reply) };
 }
 
@@ -79,4 +79,25 @@ test('a save the tool refused is done again, and its failure leaves the reply', 
   const before = [['memoria_atualizar', 'Nada gravado (definir:curto).']];
   assert.equal((await turn(reply, [call('memoria_anotar')], { before })).text, reply);
   assert.match((await turn(reply, [done], { before })).text, /não foi concluída/);
+});
+
+test('what was already recorded keeps the sentence, but only after looking', async () => {
+  const reply = 'Anotado: você gosta de café.', already = { stop:'end', text:'ALREADY' };
+  assert.equal((await turn(reply, [call('memoria_ler'), already])).text, reply);
+  assert.notEqual((await turn(reply, [already])).text, reply);
+});
+
+test('words that also say other things start the check, and are cut only when it could not record', async () => {
+  const other = { stop:'end', text:'OTHER' };
+  for (const reply of ['Lembrete criado: marcar o exame amanhã às 9h.', 'Combinado: lembrete de marcar o exame amanhã às 9h.', 'Adicionei a consulta na sua memória.', 'Registrado: café sem açúcar.']) {
+    assert.equal((await turn(reply, [other])).text, reply);
+    assert.notEqual((await turn(reply, [{ stop:'end', text:'CANNOT' }])).text, reply, reply);
+  }
+  const refused = await turn('Lembrete criado: marcar o exame amanhã às 9h.', [call('criar_lembrete')]);
+  assert.deepEqual(refused.ran, ['criar_lembrete']);
+  assert.doesNotMatch(refused.text, /Lembrete criado/);
+  for (const reply of ['Documento criado com a lista de convidados.', 'Registrei o pagamento de R$ 78 em 05/10.', 'O lembrete foi criado pela Ana.'])
+    assert.equal((await turn(reply, [other])).seen.length, 0, reply);
+  // Another tool of the turn may be where it was recorded.
+  assert.equal((await turn('Registrado: R$ 30, estacionamento.', [other], { before:[['chamar_sistema', 'ok']] })).seen.length, 0);
 });

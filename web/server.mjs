@@ -6547,7 +6547,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const diagAntesJournal = text, unkept = termination === 'completed' && !curationResult ? actionJournal.unproven(text, { authenticatedEmailSources:searchCoverage.emailSourceLinks() }) : [];
   if (unkept.length) messages = await recordWhatWasSaid(unkept, { provider, tools:guardedRegistry, messages, messagesForModel:clock.forModel, transformToolResult:turnToolResult,
     system: systemFor(agent, { tools: activeRegistry.defs, mediaLibrary, subdomain, project: activeProject, appsManual, language: userLang }) + ACTION_EVIDENCE_POLICY,
-    usages, countTools:bumpToolCalls, where:`thread=${thread.id} agent=${agent.id}` });
+    usages, countTools:bumpToolCalls, settle:actionJournal.settle, where:`thread=${thread.id} agent=${agent.id}` });
   text = actionJournal.finish(text, { termination, authenticatedEmailSources:searchCoverage.emailSourceLinks(), suppressRoutineMemoryReceipts: routineNoNews, proposalShown: Boolean(deterministicConfirmation) });
   if (diag.removidas.length) diag.corte('ja_fiz_sem_prova', diagAntesJournal, text, { removidas: diag.removidas, recibos: actionJournal.entries });
   text = appBuildJournal.finish(text, { proposalShown: Boolean(deterministicConfirmation) });

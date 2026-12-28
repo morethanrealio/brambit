@@ -18,17 +18,18 @@ const READS = /^(?:listar|consultar)_|^memoria_(?:listar|ler|buscar)$/;
 
 const request = claims => `(System check, not a message from the person. Your reply above was not delivered yet. It says you recorded something, and no tool of this turn recorded it:
 ${claims.map(c => `- ${JSON.stringify(c.sentence.trim().slice(0, 400))}`).join('\n')}
-If the sentence tells the person that you kept something for them (a fact in memory, a dated record, an item in a list, a reminder), do it now with the tools you have here, with exactly what this conversation says. When a value, date or time that it needs was never said, do not make it up: record nothing.
-Record nothing either when the sentence is part of a story or of a text you wrote for the person, when it quotes or reports what someone else, another system or another tool did, or when it is about a file.
-Before a dated record or a reminder, look if it is already there, and do not create it twice. A fact that may already be in memory still goes through memoria_anotar, which recognizes it and does not repeat it.
-Your reply goes out as it is: do not rewrite it and do not ask anything. When you are done, or if there is nothing to record, answer only OK.)`;
+If the sentence tells the person that you kept something for them (a fact in memory, a dated record, an item in a list, a reminder), do it now with the tools you have here, with exactly what this conversation says. Record only what is quoted above: your earlier replies are not part of this check, even when they also say that you recorded something.
+For memory go straight to memoria_anotar, which recognizes a fact it already has. Before a dated record, a list item or a reminder, look if it is already there, and do not create it twice.
+When a value, date or time that it needs was never said, do not make it up: record nothing. Record nothing either when the sentence is part of a story or of a text you wrote for the person, when it quotes or reports what someone else, another system or another tool did, or when it is about a file.
+Your reply goes out as it is: do not rewrite it and do not ask anything. At the end answer with one word: OK if you recorded it, ALREADY if you looked and it is already there, OTHER if the sentence is a story, a text, a quote, a report or about a file, CANNOT if it was not possible.)`;
 
 // claims: actionJournal.unproven(text). Returns the history of the turn, with what was
-// recorded placed before the reply, or the same history when nothing was.
-export async function recordWhatWasSaid(claims, { provider, tools, system, messages, messagesForModel, transformToolResult, usages, countTools, where = '', runAgent = agentLoop }) {
+// recorded placed before the reply, or the same history when nothing was. settle tells
+// the journal what the check found (action-evidence.mjs).
+export async function recordWhatWasSaid(claims, { provider, tools, system, messages, messagesForModel, transformToolResult, usages, countTools, settle, where = '', runAgent = agentLoop }) {
   const names = new Set(claims.flatMap(c => TOOLS[c.family] || []));
   const defs = names.size ? tools.defs.filter(d => names.has(d.name)) : [];
-  if (!defs.some(d => !READS.test(d.name))) return messages;
+  if (!defs.some(d => !READS.test(d.name))) { settle?.('not_a_record'); return messages; }
   const offered = new Set(defs.map(d => d.name)), counts = {};
   let result = null, outcome = 'nothing_recorded';
   try {
@@ -42,8 +43,12 @@ export async function recordWhatWasSaid(claims, { provider, tools, system, messa
     usages?.push(...(result.usages || []));
   } catch (e) { outcome = 'error'; console.error('[unkept_record]', e?.message ?? e); }
   if (Object.keys(counts).length) countTools?.(counts)?.catch?.(e => console.error('[toolcalls]', e?.message ?? e));
-  const wrote = Object.keys(counts).filter(n => !READS.test(n));
+  const wrote = Object.keys(counts).filter(n => !READS.test(n)), answer = String(result?.text || '');
   if (wrote.length) outcome = 'called';
+  // Its word alone does not prove a record: it must have looked in this check.
+  else if (/^\W*ALREADY\b/i.test(answer) && Object.keys(counts).length) outcome = 'already_there';
+  else if (/^\W*OTHER\b/i.test(answer)) outcome = 'not_a_record';
+  settle?.(outcome);
   console.log(`[unkept_record] ${where} claims=${claims.length} outcome=${outcome} tools=${Object.keys(counts).join(',') || '-'}`);
   if (!result || !wrote.length) return messages;
   // Only the calls stay in the history. The request and the words around it do not: the
