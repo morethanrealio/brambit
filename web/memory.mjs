@@ -66,17 +66,19 @@ const FACT_PATTERNS = [
   /\b(?:vuelo|reservaci[óo]n|confirmaci[óo]n|itinerario|pasaporte|dni|rut|rfc|curp|nie|nif)\b/i, // booking and ids (es)
 ];
 
-const normFact = (s) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+// A ledger line opens with the day it was written, "[2026-12-03 Thu] ", when that is known.
+const LEDGER_DAY = /^\[\d{4}-\d{2}-\d{2} \w{3}\] /;
+const normFact = (s) => (s || '').trim().replace(LEDGER_DAY, '').toLowerCase().replace(/\s+/g, ' ');
 
 // Extracts the concrete-data lines from the USER's messages (what they "paste").
-export function extractFacts(messages) {
+export function extractFacts(messages, clock) {
   const out = [];
   for (const m of messages || []) {
     if (m.role !== 'user' || !m.content) continue;
     for (let line of String(m.content).split('\n')) {
       line = line.trim();
       if (line.length < 4 || line.length > 300) continue;
-      if (FACT_PATTERNS.some((re) => re.test(line))) out.push(line);
+      if (FACT_PATTERNS.some((re) => re.test(line))) out.push(clock && m.at ? `[${clock.day(m.at)}] ${line}` : line);
     }
   }
   return out;
@@ -97,17 +99,17 @@ export function splitSummary(s) {
   return { prose, ledger };
 }
 
-// Joins old ledger + new facts, dedupes (keeps 1st occurrence), caps by chars
-// preserving the MOST RECENT ones (drops the oldest if it overflows).
+// Joins old ledger + new facts, dedupes (the same words again keep the last day they
+// were written), caps by chars preserving the MOST RECENT ones (drops the oldest if it overflows).
 function mergeLedger(oldLedger, newFacts) {
-  const seen = new Set();
-  const merged = [];
+  const byWords = new Map();
   for (const f of [...(oldLedger || []), ...(newFacts || [])]) {
     const k = normFact(f);
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    merged.push(f.trim());
+    if (!k) continue;
+    byWords.delete(k);
+    byWords.set(k, f.trim());
   }
+  const merged = [...byWords.values()];
   let acc = 0;
   const kept = [];
   for (let i = merged.length - 1; i >= 0; i--) {
@@ -128,8 +130,8 @@ function composeSummary(prose, ledger) {
 
 // ── Handing the summary to the assistant ──
 // The summary reaches the assistant at every turn but was written at the last
-// compaction, and the ledger lines carry no date. Said plainly here, because with
-// no caveat both read as the present.
+// compaction, and a ledger line is at best marked with the day it was written. Said
+// plainly here, because with no caveat both read as the present.
 export function summaryForPrompt(summary) {
   const text = (summary || '').trim();
   if (!text) return '';
@@ -137,7 +139,7 @@ export function summaryForPrompt(summary) {
     'Summary of what was discussed earlier (for continuity; the oldest raw turns have left the context).',
     'It was written at an earlier point of this conversation and is not rewritten at every turn: where it disagrees with the recent turns or with a tool result, those win. For anything a tool keeps (a list, reminder, routine, calendar event, task, note, file), take from it only that the thing exists; read what is in it now from the tool before you state it or act on it.',
   ];
-  if (splitSummary(text).ledger.length) lines.push('The lines under "USER DATA" are sentences the user wrote at some earlier point, kept word for word and with no date: they are a record, not a request for now, and a newer instruction from the user wins over them.');
+  if (splitSummary(text).ledger.length) lines.push('The lines under "USER DATA" are sentences the user wrote at some earlier point, kept word for word. The day in brackets is when that line was written, and it is what "today" or "tomorrow" in the line counts from; a line without it has no known date. They are a record, not a request for now, and a newer instruction from the user wins over them.');
   return `${lines.join(' ')}\n${text}`;
 }
 
@@ -241,6 +243,7 @@ export function summarizerSystem() {
     'Keep: decisions made, open tasks/threads, what was being done, pending requests and mentioned facts that still matter.',
     'CRITICAL: preserve VERBATIM every concrete piece of data the user provided — dates, times, addresses, prices, proper names (places/people/products), links and CHOICES/selections they made (e.g. "quero o restaurante X na quarta"). NEVER generalize this data into vague sentences or drop it. If they built a schedule/itinerary/list, keep each item with its day/time.',
     'EXCEPTION, what a tool keeps: when the turns show that something was saved or changed through a tool call (a list, reminder, routine, calendar event, task, note, file), the tool is the source of truth and its content goes on changing after this summary is written. Write one line saying that it exists, its name and what it is for. Do NOT copy its items, counts, versions or ids, and do NOT say what is in it now nor which one is open, current or closed: that is read from the tool when needed. The rule about keeping each item is for data that lives only in the conversation. If the previous summary carries such a copy, reduce it to that one line too.',
+    'WHEN: a message of the user may end with a system note saying when it was written. A fact that depends on the day goes in with its date, never as "today", "tomorrow" or "yesterday", which will mean another day when this summary is read. Do not work out a date for a message without that note, and do not copy the notes.',
     'Do NOT repeat what is already in the long-term profile; focus on the "glue" of the conversation.',
     `Be concise, in the language the conversation is written in, at most ~${SUMMARY_CAP() / 4 | 0} words. Return only the updated summary.`,
   ].join('\n');
@@ -249,10 +252,10 @@ export function summarizerSystem() {
 // Summarizes the old turns, incorporating the previous summary.
 // The prose is compressed by Flash (cap SUMMARY_CAP); the concrete-data ledger
 // is preserved VERBATIM outside the compression and accumulated across compactions.
-async function summarize(prevSummary, oldMessages, onUsage) {
+async function summarize(prevSummary, oldMessages, onUsage, clock) {
   const { prose: prevProse, ledger: prevLedger } = splitSummary(prevSummary);
   const sys = summarizerSystem();
-  const body = oldMessages.map(renderMsg).join('\n');
+  const body = (clock ? clock.forModel(oldMessages) : oldMessages).map(renderMsg).join('\n');
   const prompt = `Previous summary:\n${prevProse || '(empty)'}\n\nNew turns to incorporate:\n${body}`;
   const selected=selectedDeepSeek();
   const summarizer=selected?.forBillingPhase?.({kind:'compact',noBill:true}) || selected || makeMemoriaModel();
@@ -266,19 +269,20 @@ async function summarize(prevSummary, oldMessages, onUsage) {
   // every step for a single call, but that's a hypothesis until it's measured).
   if (r?.usage && onUsage) { try { onUsage(r.usage); } catch {} }
   const prose = (r.text || '').trim() || prevProse || '';
-  const ledger = mergeLedger(prevLedger, extractFacts(oldMessages));
+  const ledger = mergeLedger(prevLedger, extractFacts(oldMessages, clock));
   return composeSummary(prose, ledger) || prevSummary || '';
 }
 
 // Compacts if it passes HIGH. Returns { history, summary, compacted }.
-// `messages` = full history already with the new turn; `prevSummary` = the agent's current summary.
+// `messages` = full history already with the new turn; `prevSummary` = the agent's current summary;
+// `clock` = message-clock.mjs, which tells when each message was written.
 //
 // The trimming of raw read results happens ONLY HERE, in the same compaction
 // event, on purpose: it's the only moment the prompt prefix is
 // already going to be rewritten anyway, so the cache doesn't pay any extra cost. Doing
 // this every turn would drop the cache every time (compaction frequency and
 // cache tuning remain untouched).
-export async function compactIfNeeded({ messages, prevSummary = '', onUsage }) {
+export async function compactIfNeeded({ messages, prevSummary = '', onUsage, clock }) {
   const total = historyTokens(messages);
   if (total <= COMPACT_HIGH()) return { history: messages, summary: prevSummary, compacted: false };
 
@@ -301,7 +305,7 @@ export async function compactIfNeeded({ messages, prevSummary = '', onUsage }) {
   const recent = leaned.slice(cut);     // TRIMMED: this is what goes on in the prompt
   let summary = prevSummary;
   try {
-    summary = await summarize(prevSummary, old, onUsage);
+    summary = await summarize(prevSummary, old, onUsage, clock);
   } catch {
     // if the summary fails, do NOT discard turns: keep everything so as not to lose context
     return { history: messages, summary: prevSummary, compacted: false };

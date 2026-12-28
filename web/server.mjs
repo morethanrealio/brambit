@@ -6662,7 +6662,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   if (ephemeral) return { text, attachments, deviceAction };
   const compactUsages = [];
   const { history, summary, compacted, droppedTurns, leanedTok } = await compactIfNeeded({
-    messages, prevSummary: thread.summary || '', onUsage: (u) => compactUsages.push(u),
+    messages, prevSummary: thread.summary || '', onUsage: (u) => compactUsages.push(u), clock,
   });
   // The compaction summary call enters the ledger like the others, with its own
   // kind: without that it was real spend that showed up in no row.
