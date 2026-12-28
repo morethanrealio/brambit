@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { ToolRegistry } from '../core-proto/core.mjs';
 import { createReminderStoreFixture } from '../test-support/reminders/store-fixture.mjs';
-import { deliveredReminders, reminderReplyNote } from '../web/reminder-reply-note.mjs';
+import { deliveredReminders, noteDeliveredReminders, reminderReplyNote } from '../web/reminder-reply-note.mjs';
 
 test('the note names the reminders this conversation received, latest first', async t => {
   const f = await createReminderStoreFixture();
@@ -20,7 +21,7 @@ test('the note names the reminders this conversation received, latest first', as
     return r;
   }
 
-  assert.equal(reminderReplyNote(await read()), '');
+  assert.equal(reminderReplyNote(await read()), null);
   await f.create({ message: 'Still pending', runAt: new Date(Date.now() + 3_600_000).toISOString() });
   await deliver('Pay the bill');
   await say('⏰ Reminder: Pay the bill');
@@ -36,9 +37,16 @@ test('the note names the reminders this conversation received, latest first', as
 
   const rows = await read();
   assert.deepEqual(rows.map(r => r.message.trim()), ['Drink water', 'Pay the bill']);
-  const note = reminderReplyNote(rows, { timeZone: 'America/Sao_Paulo' });
-  assert.match(note, new RegExp(`received the reminder "Drink water" \\(repeats, next one .*id=${water.id}, quando_atual=.*they mean "Drink water"`));
-  assert.match(note, /Before it: [^"]*"Pay the bill" \(one-time, already fired/);
+  const delivered = { role: 'assistant', content: '⏰ Reminder: Drink water' };
+  const answering = reminderReplyNote(rows, { timeZone: 'America/Sao_Paulo', history: [delivered] });
+  assert.match(answering.turn, new RegExp(`a scheduled reminder, "Drink water", .*id=${water.id} and quando_atual=.*Received before it: "Pay the bill", .*criar_lembrete`));
+  assert.match(answering.list, /answering .*"Drink water"/);
+  assert.doesNotMatch(answering.list, /Pay the bill/);
+  // The conversation went on after the reminder: nothing says what the person means.
+  const after = reminderReplyNote(rows, { history: [delivered, { role: 'user', content: 'Another subject' }, { role: 'assistant', content: 'Sure' }] });
+  assert.match(after.turn, /went on after it: "Drink water"/);
+  assert.doesNotMatch(after.turn, /is answering/);
+  assert.equal(after.list, '');
   assert.deepEqual(await read({ userId: f.otherId }), []);
   assert.deepEqual(await read({ agentId: randomUUID() }), []);
   await f.db.query("UPDATE mtr_harness.reminder_occurrences SET scheduled_at = scheduled_at - interval '2 days'");
@@ -48,4 +56,13 @@ test('the note names the reminders this conversation received, latest first', as
 test('a database failure leaves the turn without the note', async () => {
   const ids = { userId: 'u', agentId: 'a', threadId: 't' };
   assert.deepEqual(await deliveredReminders(ids, { query: async () => { throw Error('Synthetic failure'); } }, 's'), []);
+});
+
+test('the list of reminders repeats which one the person is answering', async () => {
+  const registry = new ToolRegistry().add({ name: 'listar_lembretes', run: async ({ full }) => `list ${full}` });
+  const read = async () => [{ id: 'r', message: 'Pay the bill', status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }];
+  const history = [{ role: 'assistant', content: '⏰ Reminder: Pay the bill' }];
+  assert.match(await noteDeliveredReminders(registry, { history }, read), /^\n\n\(System context: /);
+  assert.match(await registry.run('listar_lembretes', { full: true }), /^list true\n\nThe person is answering .*"Pay the bill"/);
+  assert.equal(await noteDeliveredReminders(new ToolRegistry(), { history: [] }, async () => []), '');
 });

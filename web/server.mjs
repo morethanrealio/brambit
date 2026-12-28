@@ -21,7 +21,7 @@ import { createScheduledDelivery } from './scheduled-delivery.mjs';
 import { createWhatsAppHeldDelivery, isListishText } from './whatsapp-held-delivery.mjs';
 import { createReminderExecutor } from './reminder-execution.mjs';
 import { reminderHistoryText } from './reminder-history.mjs';
-import { deliveredReminders, reminderReplyNote } from './reminder-reply-note.mjs';
+import { noteDeliveredReminders } from './reminder-reply-note.mjs';
 import { withConfirmationReceipt, createReactionConfirmationHandler, createRoutineConfirmationHandoff, createUnseenCardWithdrawal, chatButtonOptions, chatReply } from './channel-confirmation.mjs';
 import { settleConfirmedTurn } from './confirmation-continuation.mjs';
 import { voiceReplyDelivered, markVoiceInput, voiceInputForDisplay } from './voice-input.mjs';
@@ -6163,7 +6163,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     enabled:!noTools && !ephemeral && agentCategory !== 'grupo' && !['routine','onboard'].includes(kind) && !opts.confirmationRestore,
   });
   if (inventoryCalculation.enabled) registry.add(inventoryCalculation.tool);
-  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${kind === 'routine' || ephemeral || noTools ? '' : reminderReplyNote(await deliveredReminders({ userId, agentId: agent.id, threadId: thread.id }), { timeZone: userTz })}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
+  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${kind === 'routine' || ephemeral || noTools ? '' : await noteDeliveredReminders(registry, { userId, agentId: agent.id, threadId: thread.id, timeZone: userTz, history: baseHistory })}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
   // noTools: generates text ONLY, with NO tool available to the model. Shielding for
   // flows that only draft (e.g. broadcast preview): even if the prompt says
   // "send it now", the model has no way to call enviar_mensagem/email/etc. Nothing
