@@ -21,9 +21,16 @@ const request = claims => `(System check, not a message from the person. Your re
 ${claims.map(c => `- ${JSON.stringify(c.sentence.trim().slice(0, 400))}`).join('\n')}
 If the sentence tells the person that you kept something for them (a fact in memory, a dated record, an item in a list, a reminder), do it now with the tools you have here, with exactly what this conversation says. Record only what is quoted above: your earlier replies are not part of this check, even when they also say that you recorded something.
 For memory go straight to memoria_anotar, which recognizes a fact it already has. Before a dated record, a list item or a reminder, look if it is already there, and do not create it twice.
-When a value, date or time that it needs was never said, do not make it up: record nothing. Record nothing either when the sentence is part of a story or of a text you wrote for the person, when it quotes or reports what someone else, another system or another tool did, or when it is about a file.
-The rest of your reply goes out as it is: do not rewrite it. At the end answer with one word: OK if you recorded it, ALREADY if you looked and it is already there, OTHER if the sentence is a story, a text, a quote, a report or about a file. If it was not possible, answer CANNOT: followed by one or two short sentences that the person will read in place of the quoted one, in the language of your reply: what was not recorded, the reason, and what you can do instead or what is missing.)`;
-const REASON = /^\W*CANNOT\b[\s:.*—–-]*(\S[^]{0,500})$/i;
+When a value, date or time that it needs was never said, do not make it up: record nothing. Record nothing either when the sentence is part of a story, of an example or of a text you wrote for the person, when it quotes or reports what someone else, another system or another tool did, or when it is about a file.
+The rest of your reply goes out as it is: do not rewrite it. At the end answer with one word: OK if you recorded it, ALREADY if you looked and it is already there, OTHER if the sentence is a story, an example, a text, a quote, a report or about a file. If it was not possible, answer CANNOT: followed by one or two short sentences that the person will read in place of the quoted one, in the language of your reply: what was not recorded, the reason, and what you can do instead or what is missing. Write nothing after them. Your other tools are only closed during this check: do not tell the person that you lack them.)`;
+// The word may come after a sentence ("Falta o horário. CANNOT: ..."), and another one
+// may follow the reason ("... me diga o horário. OK"): the person reads neither.
+function verdict(answer) {
+  const word = answer.match(/\b(?:OK|ALREADY|OTHER|CANNOT)\b/)?.[0];
+  if (word !== 'CANNOT') return { word };
+  const reason = answer.split(/\bCANNOT\b[\s:.*—–-]*/)[1].split(/(?<=[.!?…)"*])\s+\W*(?:OK|ALREADY|OTHER)\b/)[0].replace(/\s+/g, ' ').trim();
+  return { word, reason: reason.length <= 500 ? reason.replace(/^./u, c => c.toUpperCase()) : '' };
+}
 
 // claims: actionJournal.unproven(text). Returns the history of the turn, with what was
 // recorded placed before the reply, or the same history when nothing was. settle tells
@@ -46,15 +53,14 @@ export async function recordWhatWasSaid(claims, { provider, tools, system, messa
     usages?.push(...(result.usages || []));
   } catch (e) { outcome = 'error'; console.error('[unkept_record]', e?.message ?? e); }
   if (Object.keys(counts).length) countTools?.(counts)?.catch?.(e => console.error('[toolcalls]', e?.message ?? e));
-  const wrote = Object.keys(counts).filter(n => !READS.test(n)), answer = String(result?.text || '');
-  const word = answer.match(/^\W*(OK|ALREADY|OTHER|CANNOT)\b/i)?.[1].toUpperCase();
+  const wrote = Object.keys(counts).filter(n => !READS.test(n)), { word, reason } = verdict(String(result?.text || ''));
   // Its word alone does not prove a record: it must have looked, here or before the reply.
   const looked = () => Object.keys(counts).length
     || messages.slice(messages.findLastIndex(m => m.role === 'user') + 1).some(m => m.toolCalls?.some(c => offered.has(c.name)));
   if (wrote.length) outcome = 'called';
   else if (word === 'ALREADY' && looked()) outcome = 'already_there';
   else if (word === 'OTHER') outcome = 'not_a_record';
-  settle?.(outcome, answer.trim().match(REASON)?.[1].replace(/\s+/g, ' ').replace(/^./u, c => c.toUpperCase()));
+  settle?.(outcome, reason);
   console.log(`[unkept_record] ${where} claims=${claims.length} outcome=${outcome} answer=${word || '-'} tools=${Object.keys(counts).join(',') || '-'}`);
   if (!result || !wrote.length) return messages;
   // Only the calls stay in the history. The request and the words around it do not: the

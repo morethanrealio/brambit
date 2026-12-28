@@ -113,6 +113,10 @@ test('when it could not be recorded, the person reads the reason once, and never
   const script = text => [call('criar_lembrete'), { stop:'end', text }];
   assert.equal((await turn(reply, script(`CANNOT: ${reason}`))).text, `${reason} Boa sorte!`);
   assert.equal((await turn('Anotei na memória: seu voo.', [{ stop:'end', text:'CANNOT: Não anotei o voo: faltou o horário. Qual é?' }])).text, 'Não anotei o voo: faltou o horário. Qual é?');
+  // What the model writes around the word is for the check, not for the person.
+  for (const text of [`Faltou o horário. CANNOT: ${reason}`, `CANNOT: ${reason} OK`, `CANNOT: ${reason} OK? A resposta é a frase acima.`]) {
+    assert.equal((await turn(reply, script(text))).text, `${reason} Boa sorte!`, text);
+  }
   for (const text of ['CANNOT', 'CANNOT: Anotei na memória o exame.']) {
     const r = (await turn(reply, script(text))).text;
     assert.doesNotMatch(r, /Lembrete criado|Anotei|CANNOT/, text);
