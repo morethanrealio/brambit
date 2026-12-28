@@ -18,6 +18,17 @@ export function resultData(out) {
   if (out && typeof out === 'object' && !Array.isArray(out)) return out;
   try { const v = JSON.parse(out); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
 }
+// These tools also keep what the person said, and answer in their own words. They
+// get no receipt; they only prove that the "anotei" of the turn is true, which
+// used to be cut (2026-12-19, an adjustment noted on a routine).
+const NOTED = {
+  note_routine_adjustment: out => resultData(out)?.ok === true,
+  jornada_anotar: out => resultData(out)?.saved === true,
+  lembrar: out => /^(?:Anotado na lista|Esse item já estava na lista)/.test(out),
+  anotar_midia: out => out === 'Anotado.',
+  anotar_no_espaco: out => /^Anotado no Space "/.test(out),
+  salvar_perfil_compra: out => /^Perfil de compra guardado/.test(out),
+};
 const clean = (v, limit = 300) => String(v ?? '').replace(/[\r\n\t]/g, ' ')
   .replace(/\[\[acao:[^\]]*\]\]|\{\{acao:[^}]*\}\}/g, '')
   .replace(/\[\[|\]\]/g, '').slice(0, limit);
@@ -415,10 +426,15 @@ function claimFamily(line, authenticatedEmailSources, toolText = []) {
   // guardado na pasta" is not a memory.
   const asserted = claim.kind !== 'state';
   const memoryNoun = /\b(?:memoria|memory)\b/.test(t);
+  // "Registrei" alone also reports a finding ("registrei o pagamento de R$ 50 em
+  // 08/09"); with the place where records are kept it is our own writing. That
+  // place may be in an app or a service, so a turn that used a tool keeps it.
+  const recordPlace = asserted && !toolText.length && /\b(?:registrei|regist[r]?amos|registrad[oa]s?|registered)\b/.test(t)
+    && /\b(?:n[oa]s?|in|on)\s+(?:(?:[oa]s?|seus?|suas?|meus?|minhas?|the|your|my)\s+)?(?:logs?|diario|historico|registros?|anotacoes|notas|journal|history|records|notes)\b/.test(t);
   const teamRecord = new RegExp(String.raw`\b(?:roadmap|backlog)\s+(?:d[oa]s?|del|of\s+(?:the|our))\s+(?:time|equipe|equipo|suporte|soporte|desenvolvimento|support|team|${marcaNoTexto()})\b|\b(?:team|support)(?:'s)?\s+(?:roadmap|backlog)\b`);
   const family = /\b(?:lista|list|checklist)\b/.test(t) ? 'list'
     : /\b(?:bug|sugestao|desenvolvimento|support)\b/.test(t) || team.test(t) || !memoryNoun && claim.kind === 'own' && (/\b(?:pedido|demanda)\b/.test(t) || teamRecord.test(t)) ? 'support'
-    : memoryNoun || asserted && /\b(?:anotei|guardei|salvei|memorizei|saved|stored|noted|guardad[oa]s?|anotad[oa]s?)\b/.test(t) ? 'memory'
+    : memoryNoun || recordPlace || asserted && /\b(?:anotei|guardei|salvei|memorizei|saved|stored|noted|guardad[oa]s?|anotad[oa]s?)\b/.test(t) ? 'memory'
     : /\b(?:lembretes?|avisos?|alarmes?|reminders?|alarms?|recordatorios?)\b/.test(t) ? 'reminder'
     : /\b(?:mensagem|whatsapp|telegram|email|e-mail|rascunho|message|draft|correo|borrador)\b/.test(t) ? 'message' : null;
   if (!family) return null;
@@ -455,6 +471,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
   const itemKey = s => String(s || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[*_`]/g,'').replace(/\s+/g,' ').trim();
   const turnKey = randomUUID();
   const toolText = [];
+  let noted = false;
   let toolChars = 0;
   let onDroppedClaim = null, onHiddenAttempt = null; // TEMPORARY: diagnosticoDosFiltros port
   const w = words[languageKey(language)];
@@ -467,6 +484,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
       }
       const e = receipt(call.name, call.args, out);
       if (!e) {
+        if (NOTED[call.name]?.(out)) noted = true;
         // Kept only to recognize restatements of read results (claimFamily).
         if (toolChars < 400000) { const o = foldText(typeof out === 'string' ? out : JSON.stringify(out) || ''); toolText.push(o); toolChars += o.length; }
         return out;
@@ -644,6 +662,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
           // model's own words instead of cutting the reply to "I could not
           // confirm". Gated on the receipt, so no untouched turn is affected.
           if (sheetDone && SHEET_CONTEXT.test(foldText(part))) { used.add(sheetDone.ref); afterReceipt = true; return part; }
+          if (noted && (claim.loose || ['memory','list'].includes(f))) { afterReceipt = false; return part; }
           onDroppedClaim?.(part, f); // TEMPORARY: diagnosticoDosFiltros port
           afterReceipt = false;
           return emitOrDrop(es);

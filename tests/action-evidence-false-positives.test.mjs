@@ -160,6 +160,43 @@ test('a fact corrected in place on its page counts as saved', () => {
   assert.equal(state({ puladas:['fix:ancora_nao_encontrada'] }), 'unknown');
 });
 
+// 2026-11-30: "Registrei a correção no log" with no tool call went out as is.
+test('a record claim that names where records are kept needs proof', () => {
+  for (const text of [
+    'Registrei a correção no log para não repetir isso no próximo fechamento.',
+    'Registramos o ajuste no histórico.',
+    'Registrei isso nas suas anotações.',
+  ]) cut(text);
+  for (const text of [
+    'Registrei o pagamento de R$ 198,45 em 08/09.',
+    'O ajuste está registrado no histórico do sistema deles.',
+  ]) kept(text);
+  // Another tool of the turn may keep that log: nothing says the claim is false.
+  const j = createActionJournal();
+  j.toolResult({ name:'run_command', args:{} }, 'appended');
+  assert.equal(j.finish('Registrei a correção no log.'), 'Registrei a correção no log.');
+});
+
+// 2026-12-19: the note on the routine was real and "Anotado" was cut anyway.
+test('tools that keep what the person said without a receipt prove the claim', () => {
+  const text = 'Anotado no fechamento do planner.';
+  for (const [name, out] of [
+    ['note_routine_adjustment', JSON.stringify({ ok:true, routine:'Fechamento' })],
+    ['jornada_anotar', JSON.stringify({ saved:true })],
+    ['lembrar', 'Anotado na lista "Para lembrar".'],
+  ]) {
+    const j = createActionJournal();
+    j.toolResult({ name, args:{} }, out);
+    assert.equal(j.finish(text), text, name);
+    assert.equal(j.entries.length, 0);
+    // It proves a note, not a message to somebody.
+    assert.notEqual(j.finish('Enviei a mensagem para a Ana.'), 'Enviei a mensagem para a Ana.');
+  }
+  const refused = createActionJournal();
+  refused.toolResult({ name:'jornada_anotar', args:{} }, JSON.stringify({ saved:false, reason:'Limit' }));
+  assert.notEqual(refused.finish(text), text);
+});
+
 // A failed editar_lista whose retry succeeds in the same turn must not leave the
 // "A ação não foi concluída" receipt next to the success. The failure receipt's
 // subject is the list id (args.lista) and the success receipt's is the list
