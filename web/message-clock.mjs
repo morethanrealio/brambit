@@ -7,6 +7,11 @@
 
 const isSpeech = (m) => (m?.role === 'user' || m?.role === 'assistant') && !m.toolCalls?.length;
 
+const opening = (text) => {
+  const line = String(text || '').trim().split('\n')[0];
+  return JSON.stringify(line.length > 60 ? `${line.slice(0, 60)}…` : line);
+};
+
 // Marks what is new in a conversation, from index `from` on. One instant per turn: the
 // reply shares it with the message it answers, and that is how a message the assistant
 // sent on its own (a reminder, a routine, a notice) is told apart from a reply.
@@ -21,17 +26,19 @@ export function messageClock({ timeZone, locale, startedAt = new Date() } = {}) 
     stamp: (messages, from) => stampMessages(messages, from, startedAt),
     // The copy the model reads. Dates go only in messages of the person: a date inside
     // the assistant's own messages is a pattern the model would repeat in its replies.
+    // What the assistant sent on its own is dated in the person's next message, by its first
+    // words: without them the model took the date of the message above it.
     forModel(messages) {
       let turn, alone = [];
       return messages.map((m) => {
         if (!isSpeech(m)) return m;
         if (m.role === 'assistant') {
-          if (m.at && m.at !== turn) alone.push(m.at);
+          if (m.at && m.at !== turn) alone.push(m);
           return m;
         }
         const notes = [];
         if (m.at) notes.push(`this message is from ${say(m.at)}`);
-        if (alone.length) notes.push(`${alone.length > 1 ? `the last ${alone.length} messages you sent before it are` : 'the last message you sent before it is'} from ${alone.map(say).join('; ')}`);
+        for (const sent of alone) notes.push(`your message ${opening(sent.content)} above was sent later than the one before it, on ${say(sent.at)}`);
         turn = m.at; alone = [];
         return notes.length ? { ...m, content: `${m.content || ''}\n\n(System context: ${notes.join('; ')}.)` } : m;
       });

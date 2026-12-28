@@ -24,14 +24,14 @@ test('the model reads when each message was written and the conversation keeps o
   assert.equal(seen[2].content, 'I woke up at 7 today\n\n(System context: this message is from Thursday, December 3, 2026 at 11:30 PM.)');
   // Nothing in the assistant's own messages: it would copy the pattern into its replies.
   assert.deepEqual(seen.slice(3, 7), before.slice(3));
-  assert.equal(seen[7].content, 'So how was today?\n\n(System context: the last message you sent before it is from Friday, December 4, 2026 at 8:00 AM.)');
+  assert.equal(seen[7].content, 'So how was today?\n\n(System context: your message "⏰ Reminder: stretch" above was sent later than the one before it, on Friday, December 4, 2026 at 8:00 AM.)');
   assert.deepEqual(messages, [...before, { role: 'user', content: 'So how was today?' }, { role: 'assistant', content: 'Fine' }]);
   const saved = clock.stamp(messages, history.length);
   assert.deepEqual(saved.slice(0, 7), before);
   // Read again in the next turn, the same messages go to the model with the same words: the cached prefix holds.
   const next = messageClock({ timeZone: 'America/Sao_Paulo', locale: 'en-US' }).forModel(saved);
   assert.deepEqual(next.slice(0, 7), seen.slice(0, 7));
-  assert.match(next[7].content, /this message is from Friday, December 4, 2026 at 8:18 AM; the last message you sent/);
+  assert.match(next[7].content, /this message is from Friday, December 4, 2026 at 8:18 AM; your message "⏰ Reminder: stretch" above/);
 });
 
 test('only what was said is dated, once', () => {
