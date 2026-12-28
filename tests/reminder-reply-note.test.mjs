@@ -39,8 +39,8 @@ test('the note names the reminders this conversation received, latest first', as
   assert.deepEqual(rows.map(r => r.message.trim()), ['Drink water', 'Pay the bill']);
   const delivered = { role: 'assistant', content: '⏰ Reminder: Drink water' };
   const answering = reminderReplyNote(rows, { timeZone: 'America/Sao_Paulo', history: [delivered] });
-  assert.match(answering.turn, new RegExp(`a scheduled reminder, "Drink water", .*id=${water.id} and quando_atual=.*Received before it: "Pay the bill", .*criar_lembrete`));
-  assert.match(answering.list, /answering .*"Drink water"/);
+  assert.match(answering.turn, new RegExp(`a scheduled reminder, "Drink water", .*id=${water.id} and quando_atual=.*one-time criar_lembrete with the text "Drink water".*Received before it: "Pay the bill", .*criar_lembrete`));
+  assert.match(answering.list, new RegExp(`answering .*"Drink water", id=${water.id} in the list`));
   assert.doesNotMatch(answering.list, /Pay the bill/);
   // The conversation went on after the reminder: nothing says what the person means.
   const after = reminderReplyNote(rows, { history: [delivered, { role: 'user', content: 'Another subject' }, { role: 'assistant', content: 'Sure' }] });
@@ -63,6 +63,8 @@ test('the list of reminders repeats which one the person is answering', async ()
   const read = async () => [{ id: 'r', message: 'Pay the bill', status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }];
   const history = [{ role: 'assistant', content: '⏰ Reminder: Pay the bill' }];
   assert.match(await noteDeliveredReminders(registry, { history }, read), /^\n\n\(System context: /);
-  assert.match(await registry.run('listar_lembretes', { full: true }), /^list true\n\nThe person is answering .*"Pay the bill"/);
+  assert.match(await registry.run('listar_lembretes', { full: true }), /^list true\n\nThe person is answering .*"Pay the bill", which was one-time/);
+  // Opened again, the list may already show the change: the note does not come back.
+  assert.equal(await registry.run('listar_lembretes', { full: true }), 'list true');
   assert.equal(await noteDeliveredReminders(new ToolRegistry(), { history: [] }, async () => []), '');
 });
