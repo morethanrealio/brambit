@@ -1148,6 +1148,7 @@ import { mcpConnect, mcpListTools } from './mcp.mjs';
 import { assertUrlPublica } from './net-guard.mjs';
 import { canvaTools } from './canva.mjs';
 import { compactIfNeeded, summaryForPrompt } from './memory.mjs';
+import { messageClock } from './message-clock.mjs';
 import { crossChannelDigest, conversationsOverviewForPrompt } from './conversations-overview.mjs';
 import { wikiTools, wikiContext, updateUserProfile } from './wiki.mjs';
 import { pruneWikiPageVersions } from './db.mjs';
@@ -6114,11 +6115,9 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   // this way the system+tools prefix stays byte-identical across turns and Together
   // reuses the cache (the per-minute timestamp in the system was breaking the cache). Does NOT persist in the history.
   const textoDoDono = kind === 'routine' ? '' : message;
-  const agora = new Date().toLocaleString(userLang || 'pt-BR', {
-    timeZone: userTz, dateStyle: 'full', timeStyle: 'short',
-  });
+  const clock = messageClock({ timeZone: userTz, locale: userLang });
   const tzLabel = userTz === 'America/Sao_Paulo' ? 'São Paulo time' : `time zone ${userTz}`;
-  const nowLine = `(System context: it is now ${agora}, ${tzLabel}. Use it to interpret "today", "tomorrow", "this week". When creating calendar events, use this time zone (${userTz}) and the user's local wall-clock time, without embedding an offset in the ISO string. If it becomes clear that the user is in ANOTHER time zone (e.g. they mention a trip, or a meeting/time in another city/country), call the definir_meu_fuso tool with the correct IANA time zone as soon as you notice, so that this "now" stays consistent and past events are not treated as future ones; in criar_lembrete, also pass the fuso parameter in that case.)`
+  const nowLine = `(System context: it is now ${clock.now}, ${tzLabel}. Use it to interpret "today", "tomorrow", "this week". When creating calendar events, use this time zone (${userTz}) and the user's local wall-clock time, without embedding an offset in the ISO string. If it becomes clear that the user is in ANOTHER time zone (e.g. they mention a trip, or a meeting/time in another city/country), call the definir_meu_fuso tool with the correct IANA time zone as soon as you notice, so that this "now" stays consistent and past events are not treated as future ones; in criar_lembrete, also pass the fuso parameter in that case.)`
     // Language reminder on every turn, near the message (see lembreteDeIdioma and idiomaEscrito).
     + (lembreteDeIdioma(userLang, textoDoDono) ? `\n${lembreteDeIdioma(userLang, textoDoDono)}` : '');
   // Fix#3: the volatile blocks (profile/wiki, summary, overview, inbox) go at the END of the
@@ -6316,7 +6315,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
       coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
       return r;
     },
-    userInput: userInputForModel, images, history: histParaModelo, maxSteps: effectiveMaxSteps, ceilingRetry: stepCeiling.ceilingRetry,
+    userInput: userInputForModel, images, history: histParaModelo, messagesForModel: clock.forModel, maxSteps: effectiveMaxSteps, ceilingRetry: stepCeiling.ceilingRetry,
     // Message that arrives mid-turn (today only WhatsApp provides this channel).
     pollNewUserMsg: async () => appPendingInputs.shift() || await pollNewUserMsgAtSafeBoundary?.(),
     onEvent: (ev) => {
@@ -6610,6 +6609,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   // on EVERY following turn of the thread, until compaction. This turn's model already
   // saw the full version — what persists is what needs to be remembered.
   for (const mm of messages) if (mm.meta === 'interject' && mm.raw) { mm.content = mm.raw; delete mm.raw; }
+  messages = clock.stamp(messages, histParaModelo.length);
   // Persists the usage/cost of each call in the turn (one line per call).
   await recordUsages(usages, { userId, agentId: agent.id, threadId: thread.id, turnId, kind });
   if(measurement)await taskMetrics.observe({...measurement,version:1,updatedAt:Date.now(),finishedAt:Date.now(),

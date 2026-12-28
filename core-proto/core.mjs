@@ -261,9 +261,10 @@ export class ToolRegistry {
  *           transformToolResult?:((call:object,out:unknown)=>unknown)|null,
  *           pollNewUserMsg?:(()=>Promise<{text:string}|null>)|null,
  *           allowCreditFailover?:boolean, ceilingRetry?:boolean,
- *           offerContinue?:boolean }} opts
+ *           offerContinue?:boolean,
+ *           messagesForModel?:((messages:object[])=>object[])|null }} opts
  */
-export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false, offerContinue = true }) {
+export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false, offerContinue = true, messagesForModel = null }) {
   const userMsg = { role: 'user', content: sanitizeText(userInput) };
   if (images?.length) userMsg.images = images;
   const messages = [...history, userMsg];
@@ -352,7 +353,9 @@ export async function runAgent({ provider, tools, system, userInput, images, his
       system:answerOnly?`${input.system || ''}${ANSWER_ONLY}`:input.system,
       tools:answerOnly?[]:input.tools};
   };
-  const completeProvider = async (input, step) => {
+  const completeProvider = async (request, step) => {
+    // `messagesForModel` dresses a copy for the model; the turn's own messages stay as they are.
+    const input = messagesForModel ? { ...request, messages: messagesForModel(request.messages) } : request;
     let res = await provider.complete(input);
     while (allowCreditFailover && creditFailovers < MAX_CREDIT_FAILOVERS &&
            res?.creditStop === 'credit_reconciliation_required' &&

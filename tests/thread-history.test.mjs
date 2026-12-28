@@ -8,9 +8,9 @@ const src=fs.readFileSync('web/db.mjs','utf8'),server=fs.readFileSync('web/serve
 function fn(name,deps){const a=src.indexOf('export async function '+name+'('),b=src.indexOf('\n}',a)+2;ok(a>=0&&b>a);return Function(...Object.keys(deps),src.slice(a,b).replace('export ','')+';return '+name)(...Object.values(deps));}
 const save=fn('saveThreadTurn',{pool,S:'mtr_harness',clean,cleanDeep,mergeThreadHistory});
 const append=fn('appendAssistantToThread',{pool,S:'mtr_harness',clean,appendThreadMessage});
-const create=async(id)=>db.query('INSERT INTO mtr_harness.threads(id,agent_id,user_id) VALUES($1,$2,$3)',[id,'agent','owner']);const hist=async(id)=>(await db.query('SELECT history FROM mtr_harness.threads WHERE id=$1',[id])).rows[0].history;const msgs=async(id)=>(await db.query('SELECT role,content FROM mtr_harness.messages WHERE thread_id=$1 ORDER BY id',[id])).rows;
+const create=async(id)=>db.query('INSERT INTO mtr_harness.threads(id,agent_id,user_id) VALUES($1,$2,$3)',[id,'agent','owner']);const hist=async(id)=>(await db.query('SELECT history FROM mtr_harness.threads WHERE id=$1',[id])).rows[0].history;const said=async(id)=>(await hist(id)).map(({at,...m})=>m);const msgs=async(id)=>(await db.query('SELECT role,content FROM mtr_harness.messages WHERE thread_id=$1 ORDER BY id',[id])).rows;
 try {
- await create('a');await Promise.all(Array.from({length:10},(_,i)=>append({threadId:'a',userId:'owner',text:'async'+i})));eq((await hist('a')).length,10);eq(await hist('a'),await msgs('a'));
+ await create('a');await Promise.all(Array.from({length:10},(_,i)=>append({threadId:'a',userId:'owner',text:'async'+i})));eq((await hist('a')).length,10);eq(await said('a'),await msgs('a'));ok((await hist('a')).every(m=>Date.now()-Date.parse(m.at)<60_000));
  eq(await append({threadId:'a',userId:'stranger',text:'stolen'}),false);eq((await hist('a')).length,10);
  const prior=await hist('a');failInsert=true;await assert.rejects(()=>append({threadId:'a',userId:'owner',text:'rollback'}));checks++;failInsert=false;eq(await hist('a'),prior);eq((await msgs('a')).length,10);
  failUpdate=true;await assert.rejects(()=>append({threadId:'a',userId:'owner',text:'rollback2'}));checks++;failUpdate=false;eq(await hist('a'),prior);
@@ -18,7 +18,7 @@ try {
  await create('b');const base=await hist('b');await append({threadId:'b',userId:'owner',text:'late video'});
  const completion=[{role:'user',content:'request'},{role:'assistant',content:'reply'}];
  await save('b','agent',{baseHistory:base,history:completion,summary:'s',userMsg:'request',assistantMsg:'reply'});
- eq(await hist('b'),[...completion,{role:'assistant',content:'late video'}]);eq((await msgs('b')).length,3);
+ eq(await said('b'),[...completion,{role:'assistant',content:'late video'}]);{const [q,a,late]=await hist('b');eq(q.at,a.at);ok(late.at);}eq((await msgs('b')).length,3);
  const b=await hist('b');failInsert=true;await assert.rejects(()=>save('b','agent',{baseHistory:b,history:[...b,...completion],summary:'new',userMsg:'x',assistantMsg:'y'}));checks++;failInsert=false;eq(await hist('b'),b);eq((await msgs('b')).length,3);
  // Conflicting mutation is rejected rather than overwriting or replaying tools.
  await assert.rejects(()=>save('b','agent',{baseHistory:[{role:'user',content:'different'}],history:completion,userMsg:'x',assistantMsg:'y'}),/CONFLICT/);checks++;eq(await hist('b'),b);
@@ -28,12 +28,14 @@ try {
  for(const mode of ['existing','extras','simple']){
   await create(mode);let userMsgId;if(mode==='existing')userMsgId=(await db.query("INSERT INTO mtr_harness.messages(agent_id,thread_id,role,content) VALUES('agent',$1,'user','raw') RETURNING id",[mode])).rows[0].id;
   await save(mode,'agent',{baseHistory:[],history:completion,title:'newtitle',summary:'s',userMsg:'request',assistantMsg:'reply',userMsgId,interjecoes:mode==='simple'?[]:['extra']});
-  eq((await msgs(mode)).map(x=>x.content),mode==='simple'?['request','reply']:['request','extra','reply']);eq(await hist(mode),completion);
+  eq((await msgs(mode)).map(x=>x.content),mode==='simple'?['request','reply']:['request','extra','reply']);eq(await said(mode),completion);
  }
  const opening=fn('persistAgentOpening',{getOrCreateThreadByTitle:async()=>({id:'a'}),appendAssistantToThread:append});eq(await opening({agentId:'agent',userId:'owner',title:'fixture',text:'opening'}),'a');eq((await hist('a')).at(-1).content,'opening');eq((await msgs('a')).at(-1).content,'opening');
  // Every turn-saving point passes baseHistory (without it, the merge can't detect conflict). It's no longer a fixed count: new calls show up.
  const saveCalls=[...server.matchAll(/saveThreadTurn\(thread\.id,\s*agent\.id,\s*\{\s*([A-Za-z]+)/g)];ok(saveCalls.length>=8);ok(saveCalls.every(m=>m[1]==='baseHistory'),'toda chamada de saveThreadTurn passa baseHistory');eq((server.match(/saveThreadTurn\(/g)||[]).length,saveCalls.length);ok(server.includes('const baseHistory = structuredClone(thread.history || []);'));
  eq(mergeThreadHistory([{a:1,b:2}],[{b:2,a:1},{role:'assistant',content:'append'}],[{role:'assistant',content:'compact'}]),[{role:'assistant',content:'compact'},{role:'assistant',content:'append'}]);
+ // A message saved before the dates existed is never given one, not even when compaction rewrites the history.
+ const old=[{role:'user',content:'old'},{role:'assistant',content:'older reply'}];eq(mergeThreadHistory(old,old,[...old,...completion]).map(m=>!!m.at),[false,false,true,true]);eq(mergeThreadHistory(old,old,[old[1]]),[old[1]]);
  assert.throws(()=>mergeThreadHistory([], [{role:'user',content:'other turn'}], []),/CONFLICT/);checks++;
  // Existing FIFO wrapper still serializes, reloads fresh history, and recovers failure.
  const a=server.indexOf('const _threadTurnChains = new Map();'),bidx=server.indexOf('\n}\n',server.indexOf('function withThreadLock(',a))+2;
