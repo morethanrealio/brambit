@@ -1,6 +1,7 @@
 import { parseRoutineTime } from './routine-time.mjs';
 import { normalizeRoutineDays, isPauseOnlyRoutineChange } from './scheduler.mjs';
 import { routineConfirmationSnapshot } from './confirmation-bindings.mjs';
+import { routineEditTarget } from './routine-edit-target.mjs';
 import { confirmationFingerprint } from './confirmation-store.mjs';
 
 // Editing a routine WITH NO CREDIT. Over credit the model never runs, so the only
@@ -58,7 +59,7 @@ export function createNoCreditEditRoutineTool({ userId, listRoutines, updateRout
         titulo: { type: 'string', description: 'Title (or part of it) of the routine that exists TODAY, to locate which one to change.' },
         id: { type: 'string', description: 'OPTIONAL. Routine code (the #xxxx from listar_rotinas). Use it when two routines have the same or similar titles.' },
         novo_titulo: { type: 'string', description: 'OPTIONAL. New name of the routine, if renaming.' },
-        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). Write it STARTING WITH THE TASK\'S VERB, never with the cadence: the cadence lives in the hora/dias fields.' },
+        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). It replaces the WHOLE text: keep every rule the owner did not ask to change. Write it STARTING WITH THE TASK\'S VERB, never with the cadence: the cadence lives in the hora/dias fields.' },
         hora: { type: 'integer', minimum: 0, maximum: 23, description: 'OPTIONAL. New hour (0–23, local time). Without `minuto`, it becomes the top of the hour.' },
         minuto: { type: 'integer', minimum: 0, maximum: 59, description: 'OPTIONAL. Minute of the new time: "22h30" → hora 22 + minuto 30. On its own, it keeps the current hour.' },
         dias: { type: 'string', enum: ['daily', 'weekdays', 'weekends'], description: 'OPTIONAL. New block cadence: daily, weekdays (Mon–Fri) or weekends (Sat–Sun). For a specific day use dias_da_semana.' },
@@ -71,11 +72,7 @@ export function createNoCreditEditRoutineTool({ userId, listRoutines, updateRout
     },
     // Same closed rule as the full tool: only a plain pause runs without a card.
     runWithoutConfirmation: isPauseOnlyRoutineChange,
-    normalizeConfirmationArgs: async (args = {}) => {
-      const loc = await locate(args);
-      if (loc.err) return { erro: loc.err };
-      return { args: { ...args, id: loc.row.id, expected: routineConfirmationSnapshot(loc.row) } };
-    },
+    normalizeConfirmationArgs: routineEditTarget(locate),
     // READ-ONLY check before the card: refuse an invalid argument and prove the
     // routine still matches what was proposed, so the owner never confirms a
     // rounded value or a routine that changed underneath.

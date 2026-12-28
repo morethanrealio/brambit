@@ -127,6 +127,11 @@ which e-mails to look for, but not the channel messages:
   compare, like `execution`: a new key the platform writes by itself needs the
   same two things.
 
+Rewriting a routine's task text replaces it whole, so `editar_rotina` (the full
+tool and the no-credit one) refuses the first call of a turn that brings a new
+text and returns the current one (`web/routine-edit-target.mjs`); the same call
+again goes through. A test that rewrites a text calls the tool twice.
+
 An e-mail search routine (`email_search` in the routine's config) is run by the
 platform before the model, which only gets the list as a block of the frame
 (`web/email-search-runtime.mjs`). With `awaitingReply` the platform reads each

@@ -19,6 +19,7 @@ const {createConfirmationSession,withConfirmationSession}=await import('../web/c
 const {handleConfirmation,proposalCard,proposalList}=await import('../web/confirmation-flow.mjs');
 const {confirmationFingerprint}=await import('../web/confirmation-store.mjs');
 const {routineConfirmationSnapshot}=await import('../web/confirmation-bindings.mjs');
+const {routineEditTarget}=await import('../web/routine-edit-target.mjs');
 const {gateTool}=await import('../web/confirm.mjs');
 const {asaasTools}=await import('../web/connectors-vault.mjs');
 const {driveCopyTool}=await import('../web/drive-copy.mjs');
@@ -63,7 +64,7 @@ test('real routine editor binds exact ID and configuration, tolerates scheduler 
   const f=await fixture(t);const effects=[];
   let rows=[{id:'routine-A',title:'Reuniões',hour:8,days:'daily',tz:'America/Sao_Paulo',channel:'app',prompt:'Consultar agenda',enabled:true,config:{execution:{status:'idle'}}}];
   const deps={userId:f.scope.userId,curationToolHelp:'',emailSearchToolHelp:'',curationToolSchema:{},emailSearchToolSchema:{},
-    isPauseOnlyRoutineChange,routineConfirmationSnapshot,confirmationFingerprint,normalizeRoutineDays,parseRoutineTime,routineTimeLabel,
+    isPauseOnlyRoutineChange,routineConfirmationSnapshot,routineEditTarget,confirmationFingerprint,normalizeRoutineDays,parseRoutineTime,routineTimeLabel,
     listRoutinesForUser:async()=>structuredClone(rows),checarArgsRotina:()=>null,prepareRoutineChange:()=>null,
     routineCadence:r=>r.days+' '+r.hour,entregaLabel:x=>x,
     resolveRoutine:(rs,{id,titulo})=>{const found=rs.filter(r=>id?r.id===id:r.title.includes(titulo));return found.length===1?{row:found[0]}:{err:'Ambiguous routine'};},

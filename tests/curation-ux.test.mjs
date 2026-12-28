@@ -15,6 +15,7 @@ import {curationArticleKey} from '../web/curation-policy.mjs';
 import {gateTool,takePending,hasPending,isConfirmation} from '../web/confirm.mjs';
 import {randomUUID} from 'node:crypto';
 import {routineConfirmationSnapshot} from '../web/confirmation-bindings.mjs';
+import {routineEditTarget} from '../web/routine-edit-target.mjs';
 import {parseRoutineTime,routineTimeLabel,routineSupersedeKey} from '../web/routine-time.mjs';
 import {confirmationFingerprint} from '../web/confirmation-store.mjs';
 import {pendingRoutineEdit,routineTestOutcome} from '../web/routine-edit-test.mjs';
@@ -56,7 +57,7 @@ const crud={};for(const name of ['createRoutine','updateRoutine','deleteRoutine'
 const store=createCurationStore(pool);
 function routineTool(name,user,extra={}){
  const a=server.indexOf("    name: '"+name+"',"),start=server.lastIndexOf('addGated(registry, [{',a),end=server.indexOf('}], thread.id);',a)+'}], thread.id);'.length;let raw;
- const deps={registry:{},addGated:(r,ts)=>{raw=ts[0];},thread:{id:'test-'+user},userId:uuid(user),agent:{id:uuid(10+user)},userTz:'America/Sao_Paulo',curationToolHelp,curationToolSchema,prepareCurationChange,describeCuration,emailSearchToolSchema,emailSearchToolHelp,prepareRoutineChange,isPauseOnlyRoutineChange,routineConfirmationSnapshot,confirmationFingerprint,parseRoutineTime,routineTimeLabel,routineSupersedeKey,
+ const deps={registry:{},addGated:(r,ts)=>{raw=ts[0];},thread:{id:'test-'+user},userId:uuid(user),agent:{id:uuid(10+user)},userTz:'America/Sao_Paulo',curationToolHelp,curationToolSchema,prepareCurationChange,describeCuration,emailSearchToolSchema,emailSearchToolHelp,prepareRoutineChange,isPauseOnlyRoutineChange,routineConfirmationSnapshot,routineEditTarget,confirmationFingerprint,parseRoutineTime,routineTimeLabel,routineSupersedeKey,
   checarArgsRotina:()=>null,normalizeRoutineDays:()=>({days:'[1]'}),normalizarCanalRotina:ch=>({ch:ch==='app'?'none':ch||'none'}),parseRecurrence:()=>null,setUserTimezone:denied,resolveReminderWhen:()=>new Date('2027-01-01'),
   createRoutine:crud.createRoutine,acceptRoutineOffers:async()=>{},routineDaysLabel:()=> 'segunda',intervalLabel:()=>'',listRoutinesForUser:async u=>(await pg.query('SELECT * FROM mtr_harness.routines WHERE user_id=$1',[u])).rows,
   resolveRoutine:(rows,{id})=>({row:rows.find(r=>r.id===id)}),routineCadence:()=> 'segunda às8h',routineCode:r=>r.id,entregaLabel:ch=>ch,updateRoutine:crud.updateRoutine,...extra};
@@ -78,7 +79,10 @@ const invalidGate=gateTool(routineTool('criar_rotina',1),'missing');ok((await in
 const legacy=await crud.createRoutine({userId:uuid(1),agentId:uuid(11),title:'Existing',prompt:'Busque conteúdo na web',hour:9,channel:'telegram'});
 const legacyBefore=(await pg.query('SELECT * FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0];
 const editTool=routineTool('editar_rotina',1),editArgs={id:legacy.id,o_que_fazer:prompt,curadoria:cfg};
-const editGate=gateTool(editTool,'edit');await editGate.run(editArgs);eq((await pg.query('SELECT config FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0].config,{});
+const editGate=gateTool(editTool,'edit');
+// A new task text replaces the whole one: the first call only returns the current text, the same call again goes through.
+const unread=await editGate.run(editArgs);ok(unread.startsWith('NÃO registrei'));ok(unread.includes('Busque conteúdo na web'));eq(hasPending('edit'),false);
+await editGate.run(editArgs);eq((await pg.query('SELECT config FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0].config,{});
 const editPending=takePending('edit');await editPending.run(editPending.args);const edited=(await pg.query('SELECT * FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0];eq(edited.id,legacy.id);eq(edited.hour,legacyBefore.hour);eq(edited.channel,'telegram');eq(edited.config.curation.source,'web');
 // Change criteria/content together; stale approval rolls back instead of overwriting.
 await crud.updateRoutine(legacy.id,uuid(1),{prompt:prompt+' Somente dois.',curation:{...cfg,sections:[{...cfg.sections[0],max:2}]},expected:{config:edited.config,prompt:edited.prompt,channel:edited.channel}});
@@ -99,7 +103,7 @@ let testedRow;
 const combinedTool=routineTool('editar_rotina',1,{updateRoutine:recordedUpdate,routineTestOutcome,
  executeRoutineNow:async saved=>{executions++;order.push('test');testedRow=saved;const actual=(await pg.query('SELECT * FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0];eq(saved,actual);return {contentStatus:'complete',delivery:{status:'saved'}};}});
 const combinedGate=gateTool(combinedTool,'combined-edit-test');
-const combinedProposal=await combinedGate.run(combinedArgs);
+await combinedGate.run(combinedArgs);const combinedProposal=await combinedGate.run(combinedArgs);
 ok(/testar agora|testar juntos/.test(combinedProposal));eq(executions,0);eq(order,[]);
 eq((await pg.query('SELECT config FROM mtr_harness.routines WHERE id=$1',[legacy.id])).rows[0].config.curation.sections[0].max,2);
 const combinedPending=takePending('combined-edit-test');ok(combinedPending);

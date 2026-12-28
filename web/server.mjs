@@ -14,6 +14,7 @@ import { confirmationFingerprint } from './confirmation-store.mjs';
 import { routineConfirmationSnapshot } from './confirmation-bindings.mjs';
 import { createStopRoutineTool } from './routine-stop.mjs';
 import { createNoCreditEditRoutineTool } from './routine-edit-no-credit.mjs';
+import { routineEditTarget } from './routine-edit-target.mjs';
 import { createRoutineSelect } from './routine-select.mjs';
 import { routineManagementIntent, routineManagementSystemNote } from './routine-credit-turn.mjs';
 import { presentPendingCards } from './pending-action-claims.mjs';
@@ -3871,7 +3872,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   registry.add({
     name: 'listar_rotinas',
     readOnly: true,
-    description: `Lists the user's recurring routines (the scheduled automatic tasks they have set up). A routine's channel is a delivery made BY THE ${marca().nome.toUpperCase()} PLATFORM: the email channel never uses the user's Gmail, never depends on the configurar_envio_email permission and never creates a draft. Use it when they ask "quais rotinas eu tenho", "o que você faz sozinho todo dia", or before cancelling/adjusting/running one. Each line comes with a CODE (#xxxx): it is an internal identifier, for YOU to use in cancelar_rotina/editar_rotina/executar_rotina_agora. Do NOT show the code to the owner when listing their routines (it is noise); only expose it if they have two similar routines and need to choose which one.`,
+    description: `Lists the user's recurring routines (the scheduled automatic tasks they have set up). A routine's channel is a delivery made BY THE ${marca().nome.toUpperCase()} PLATFORM: the email channel never uses the user's Gmail, never depends on the configurar_envio_email permission and never creates a draft. Use it when they ask "quais rotinas eu tenho", "o que você faz sozinho todo dia", or before cancelling/adjusting/running one. "Pedido completo" is the whole task text of the routine, for YOU: when the owner only wants to know which routines they have, say in a few words what each one does. Each line comes with a CODE (#xxxx): it is an internal identifier, for YOU to use in cancelar_rotina/editar_rotina/executar_rotina_agora. Do NOT show the code to the owner when listing their routines (it is noise); only expose it if they have two similar routines and need to choose which one.`,
     parameters: { type: 'object', properties: {} },
     run: async () => {
       const rows = await listRoutinesForUser(userId);
@@ -3881,7 +3882,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         // asks "where does this routine notify me?" and the real state stays invisible.
         const info = routineExecutionInfo(r);
         const tentativa = info ? ` Última tentativa — ${routineExecutionText(r)}${['failed','partial','uncertain','interrupted'].includes(info.status) ? ' Confira o conteúdo e o estado de entrega antes de repetir.' : ''}` : '';
-        return `• #${routineCode(r, rows)} ${r.enabled === false ? '(pausada) ' : ''}"${r.title}" — ${routineCadence(r)}. ${routineChannelText(r)}.${tentativa} ${String(r.prompt || '').slice(0, 120)}${r.config?.curation?'\nCritérios atuais (para editar sem perder preferências): '+JSON.stringify(editableCuration(r.config.curation))+'\nPedido completo: '+r.prompt:''}${r.config?.email_search?'\nBusca de e-mail (a plataforma executa; edite via busca_email): '+describeEmailSearch(r.config.email_search)+' Parâmetros: '+JSON.stringify(editableEmailSearch(r.config.email_search)):''}${routineAdjustmentsListing(r)}`;
+        return `• #${routineCode(r, rows)} ${r.enabled === false ? '(pausada) ' : ''}"${r.title}" — ${routineCadence(r)}. ${routineChannelText(r)}.${tentativa}\nPedido completo: ${r.prompt || ''}${r.config?.curation?'\nCritérios atuais (para editar sem perder preferências): '+JSON.stringify(editableCuration(r.config.curation)):''}${r.config?.email_search?'\nBusca de e-mail (a plataforma executa; edite via busca_email): '+describeEmailSearch(r.config.email_search)+' Parâmetros: '+JSON.stringify(editableEmailSearch(r.config.email_search)):''}${routineAdjustmentsListing(r)}`;
       });
       return `Rotinas configuradas:\n${lines.join('\n')}`;
     },
@@ -3995,7 +3996,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         titulo: { type: 'string', description: 'Title (or part of it) of the routine that exists TODAY, to locate which one to change.' },
         id: { type: 'string', description: 'OPTIONAL. Routine code (the #xxxx from listar_rotinas). Use it when two routines have the same or similar titles: it is what identifies it without ambiguity.' },
         novo_titulo: { type: 'string', description: 'OPTIONAL. New name of the routine, if renaming.' },
-        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). Pass it if the owner wants to change the content or the format (e.g.: adapt the summary for WhatsApp). Write it STARTING WITH THE TASK\'S VERB, never with the cadence ("Monte o cardápio ..." and not "Toda sexta às 10h, envie ..."): the cadence lives in the hora/dias fields, and repeating it in the text turns the run into a setup confirmation instead of work done.' },
+        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). Pass it if the owner wants to change the content or the format (e.g.: adapt the summary for WhatsApp). It replaces the WHOLE text: keep every rule the owner did not ask to change. Write it STARTING WITH THE TASK\'S VERB, never with the cadence ("Monte o cardápio ..." and not "Toda sexta às 10h, envie ..."): the cadence lives in the hora/dias fields, and repeating it in the text turns the run into a setup confirmation instead of work done.' },
         hora: { type: 'integer', minimum: 0, maximum: 23, description: 'OPTIONAL. New hour (0–23, local time). Without `minuto`, it becomes the top of the hour.' },
         minuto: { type: 'integer', minimum: 0, maximum: 59, description: 'OPTIONAL. Minute of the new time: "22h30" → hora 22 + minuto 30. On its own, it keeps the current hour.' },
         dias: { type: 'string', enum: ['daily', 'weekdays', 'weekends'], description: 'OPTIONAL. New block cadence: daily, weekdays (Mon–Fri) or weekends (Sat–Sun). For a specific day use dias_da_semana.' },
@@ -4012,11 +4013,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     // deliberately by key list: `ativa:false` can never carry along
     // a change of time, prompt, channel, title or criteria.
     runWithoutConfirmation: isPauseOnlyRoutineChange,
-    normalizeConfirmationArgs: async (args = {}) => {
-      const sel = resolveRoutine(await listRoutinesForUser(userId), {id:args.id,titulo:args.titulo,verbo:'alterar',tool:'editar_rotina'});
-      if (sel.err) return {erro:sel.err};
-      return {args:{...args,id:sel.row.id,expected:routineConfirmationSnapshot(sel.row)}};
-    },
+    normalizeConfirmationArgs: routineEditTarget(async (args) => resolveRoutine(await listRoutinesForUser(userId), { id: args.id, titulo: args.titulo, verbo: 'alterar', tool: 'editar_rotina' })),
     // Before the card: actually finds the routine (read) and refuses an invalid
     // argument. Without this the owner would confirm "change routine X" with a title that
     // doesn't exist (or is ambiguous), and only afterward would the refusal come, disguised as a ✅.
