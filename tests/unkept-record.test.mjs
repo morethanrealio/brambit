@@ -101,3 +101,15 @@ test('words that also say other things start the check, and are cut only when it
   // Another tool of the turn may be where it was recorded.
   assert.equal((await turn('Registrado: R$ 30, estacionamento.', [other], { before:[['chamar_sistema', 'ok']] })).seen.length, 0);
 });
+
+test('when it could not be recorded, the person reads the reason once, and never another claim', async () => {
+  const reason = 'Não criei o lembrete: este canal não entrega lembretes. Quer que eu mande pelo Telegram?';
+  const reply = 'Lembrete criado: marcar o exame amanhã às 9h. Anotei na agenda: exame amanhã às 9h. Boa sorte!';
+  const script = text => [call('criar_lembrete'), { stop:'end', text }];
+  assert.equal((await turn(reply, script(`CANNOT: ${reason}`))).text, `${reason} Boa sorte!`);
+  assert.equal((await turn('Anotei na memória: seu voo.', [{ stop:'end', text:'CANNOT: Não anotei o voo: faltou o horário. Qual é?' }])).text, 'Não anotei o voo: faltou o horário. Qual é?');
+  for (const text of ['CANNOT', 'CANNOT: Anotei na memória o exame.']) {
+    const r = (await turn(reply, script(text))).text;
+    assert.doesNotMatch(r, /Lembrete criado|Anotei|CANNOT/, text);
+  }
+});

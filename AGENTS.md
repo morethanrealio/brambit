@@ -160,14 +160,14 @@ adds a message to a conversation goes through `appendThreadMessage` or
 ## When the reply says it recorded something
 
 `web/action-evidence.mjs` checks "I noted it" against the receipts of the turn. With
-no receipt, the model first gets one short run to record what it said, unseen by
-the person (`web/unkept-record.mjs`); only then is an unproven sentence cut. That run
-offers just the memory, list and reminder tools named there: never add one that
-reaches another person. A new tool that records something for the person needs a
-receipt in `action-evidence.mjs`, or a place in its `NOTED` set, or its true
-sentences are cut and the record is made twice. Words that also say
-other things ("created", "added") only start the run (`recordHint`): their sentence is
-cut only when the run could not record it.
+no receipt, the model first gets one short run to record what it said, unseen by the
+person (`web/unkept-record.mjs`); only then does an unproven sentence give way to
+the reason that run gave, or is cut. That run offers just the memory, list and
+reminder tools named there: never add one that reaches another person. A new tool
+that records something for the person needs a receipt in `action-evidence.mjs`, or a
+place in its `NOTED` set, or its true sentences are cut and the record is made
+twice. Words that also say other things ("created", "added") only start the run
+(`recordHint`): their sentence is cut only when the run could not record it.
 
 ## Deferred tool groups
 

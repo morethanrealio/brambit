@@ -495,7 +495,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
   const toolText = [];
   let noted = false;
   let unproven = null; // collects during unproven(), below
-  let alreadyThere = false;
+  let alreadyThere = false, notRecorded = ''; // what settle() was told
   const hints = new Map(); // sentences only recordHint saw, until settle()
   let toolChars = 0;
   let onDroppedClaim = null, onHiddenAttempt = null; // TEMPORARY: diagnosticoDosFiltros port
@@ -595,7 +595,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
         if (shownLists.has(e.id)) return false;
         shownLists.add(e.id); return true;
       }),language);
-      let droppedClaim = false;
+      let droppedClaim = false, reasonGiven = false;
       // A spreadsheet edit that really ran this turn (a saved sheet receipt).
       // Gates the guard below, so a turn with no edit sees no change at all.
       const sheetDone = shown.find(e => e.family === 'sheet' && e.state === 'saved');
@@ -688,7 +688,14 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
             && (e.family === f || (['memory','list'].includes(f) && ['memory','list','tracker'].includes(e.family))
               || (claim.loose && ['memory','list','tracker','reminder'].includes(e.family)) || (f === 'reminder' && e.tool === 'enviar_mensagem')));
           if (allUsed(es)) { afterReceipt = true; return ''; }
-          if (unproven && claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted) && !isFile) unproven.push({ sentence:part, family:f });
+          const unkept = claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted) && !isFile;
+          if (unproven && unkept) unproven.push({ sentence:part, family:f });
+          if (unkept && notRecorded) {
+            for (const e of es) used.add(e.ref);
+            afterReceipt = false;
+            const first = !reasonGiven; reasonGiven = true;
+            return first ? notRecorded : '';
+          }
           if (alreadyThere && RECORDS.has(f) && es.every(e => ['failed','found'].includes(e.state))) { afterReceipt = false; return part; }
           if (es.length) return speak(es, part);
           // The edit truly happened this turn: a confirmation that names the
@@ -736,8 +743,10 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
       try { this.finish(text, opts); } finally { [onDroppedClaim, onHiddenAttempt] = observers; unproven = null; }
       return found;
     },
-    // What that check found, before finish().
-    settle(outcome) {
+    // What that check found, before finish(). reason: what the person reads in place of
+    // the sentence when it was not recorded; it cannot be one more claim.
+    settle(outcome, reason = '') {
+      if (reason && !sentences(reason).some(part => claimFamily(part, new Set()) || recordHint(part))) notRecorded = reason;
       if (outcome === 'already_there') alreadyThere = true;
       if (['already_there','not_a_record'].includes(outcome)) hints.clear();
     },
