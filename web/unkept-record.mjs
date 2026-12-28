@@ -29,7 +29,8 @@ const REASON = /^\W*CANNOT\b[\s:.*—–-]*(\S[^]{0,500})$/i;
 // recorded placed before the reply, or the same history when nothing was. settle tells
 // the journal what the check found (action-evidence.mjs).
 export async function recordWhatWasSaid(claims, { provider, tools, system, messages, messagesForModel, transformToolResult, usages, countTools, settle, where = '', runAgent = agentLoop }) {
-  const names = new Set(claims.flatMap(c => TOOLS[c.family] || []));
+  // "Anotado: marcar o exame amanhã" does not say where: any of the three places may be it.
+  const names = new Set(claims.flatMap(c => c.loose ? Object.values(TOOLS).flat() : TOOLS[c.family] || []));
   const defs = names.size ? tools.defs.filter(d => names.has(d.name)) : [];
   if (!defs.some(d => !READS.test(d.name))) { settle?.('not_a_record'); return messages; }
   const offered = new Set(defs.map(d => d.name)), counts = {};
@@ -46,12 +47,15 @@ export async function recordWhatWasSaid(claims, { provider, tools, system, messa
   } catch (e) { outcome = 'error'; console.error('[unkept_record]', e?.message ?? e); }
   if (Object.keys(counts).length) countTools?.(counts)?.catch?.(e => console.error('[toolcalls]', e?.message ?? e));
   const wrote = Object.keys(counts).filter(n => !READS.test(n)), answer = String(result?.text || '');
+  const word = answer.match(/^\W*(OK|ALREADY|OTHER|CANNOT)\b/i)?.[1].toUpperCase();
+  // Its word alone does not prove a record: it must have looked, here or before the reply.
+  const looked = () => Object.keys(counts).length
+    || messages.slice(messages.findLastIndex(m => m.role === 'user') + 1).some(m => m.toolCalls?.some(c => offered.has(c.name)));
   if (wrote.length) outcome = 'called';
-  // Its word alone does not prove a record: it must have looked in this check.
-  else if (/^\W*ALREADY\b/i.test(answer) && Object.keys(counts).length) outcome = 'already_there';
-  else if (/^\W*OTHER\b/i.test(answer)) outcome = 'not_a_record';
-  settle?.(outcome, answer.trim().match(REASON)?.[1].replace(/\s+/g, ' '));
-  console.log(`[unkept_record] ${where} claims=${claims.length} outcome=${outcome} tools=${Object.keys(counts).join(',') || '-'}`);
+  else if (word === 'ALREADY' && looked()) outcome = 'already_there';
+  else if (word === 'OTHER') outcome = 'not_a_record';
+  settle?.(outcome, answer.trim().match(REASON)?.[1].replace(/\s+/g, ' ').replace(/^./u, c => c.toUpperCase()));
+  console.log(`[unkept_record] ${where} claims=${claims.length} outcome=${outcome} answer=${word || '-'} tools=${Object.keys(counts).join(',') || '-'}`);
   if (!result || !wrote.length) return messages;
   // Only the calls stay in the history. The request and the words around it do not: the
   // person never saw them, and the next turn should read a record followed by its reply.

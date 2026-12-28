@@ -20,7 +20,8 @@ async function turn(reply, script, { outputs = {}, before = [] } = {}) {
     if (next instanceof Error) throw next;
     return { ...next, usage:{ cost:1 } };
   } };
-  const messages = [{ role:'user', content:'I like coffee' }, { role:'assistant', content:reply }];
+  const earlier = before.map(([name, content], i) => [{ role:'assistant', content:'', toolCalls:[{ id:`b${i}`, name, args:{} }] }, { role:'tool', toolCallId:`b${i}`, name, content }]);
+  const messages = [{ role:'user', content:'I like coffee' }, ...earlier.flat(), { role:'assistant', content:reply }];
   const history = await recordWhatWasSaid(journal.unproven(reply), { provider, tools, system:'Synthetic', messages,
     transformToolResult:(c, o) => journal.toolResult(c, o), usages, settle:journal.settle, countTools:c => { counted.push(c); } });
   return { ran, seen, usages, counted, history, messages, text:journal.finish(reply) };
@@ -57,7 +58,9 @@ test('without a record the sentence is still cut', async () => {
 test('only the tools of the claim are within reach, never a message or a page rewrite', async () => {
   const r = await turn('Anotei que você gosta de café.', [call('enviar_mensagem'), call('memoria_escrever'), done]);
   assert.deepEqual(r.ran, []);
-  assert.deepEqual(r.seen[0].tools.map(t => t.name), ['memoria_ler', 'memoria_anotar']);
+  assert.deepEqual(r.seen[0].tools.map(t => t.name), ['listar_lembretes', 'criar_lembrete', 'memoria_ler', 'memoria_anotar']);
+  // Said to be in the memory: only the memory.
+  assert.deepEqual((await turn('Anotei na memória: seu voo.', [done])).seen[0].tools.map(t => t.name), ['memoria_ler', 'memoria_anotar']);
   assert.equal(r.history, r.messages);
 });
 
@@ -85,6 +88,8 @@ test('what was already recorded keeps the sentence, but only after looking', asy
   const reply = 'Anotado: você gosta de café.', already = { stop:'end', text:'ALREADY' };
   assert.equal((await turn(reply, [call('memoria_ler'), already])).text, reply);
   assert.notEqual((await turn(reply, [already])).text, reply);
+  // The turn itself may have looked before it answered.
+  assert.equal((await turn(reply, [already], { before:[['memoria_ler', '- Likes coffee']] })).text, reply);
 });
 
 test('words that also say other things start the check, and are cut only when it could not record', async () => {

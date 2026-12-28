@@ -689,7 +689,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
               || (claim.loose && ['memory','list','tracker','reminder'].includes(e.family)) || (f === 'reminder' && e.tool === 'enviar_mensagem')));
           if (allUsed(es)) { afterReceipt = true; return ''; }
           const unkept = claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted) && !isFile;
-          if (unproven && unkept) unproven.push({ sentence:part, family:f });
+          if (unproven && unkept) unproven.push({ sentence:part, family:f, loose:claim.loose });
           if (unkept && notRecorded) {
             for (const e of es) used.add(e.ref);
             afterReceipt = false;
