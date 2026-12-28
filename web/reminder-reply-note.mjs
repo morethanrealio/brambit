@@ -70,10 +70,13 @@ export function reminderReplyNote(rows = [], { timeZone, history = [] } = {}) {
 // The note alone was not enough: with a time in the message, the model still
 // moved another pending reminder instead. While the person is answering a
 // reminder, changing one that the message does not name is refused once, with
-// the reminder being answered. The same call again goes through, for "cancel
-// all of them" or a name the words below do not catch.
-const words = text => String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 3);
+// the reminder being answered. The same call again goes through, for a name the
+// words below do not catch. A message about several reminders is never refused.
+const SEVERAL = /\b(?:tod[oa]s|amb[oa]s|lembretes|all|both|reminders|recordatorios)\b/;
+const fold = text => String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const words = text => fold(text).split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 3);
 function refuseOtherReminder(registry, { userId, timeZone, message, rows, answering }, list) {
+  if (SEVERAL.test(fold(message))) return;
   const received = new Set(rows.map(r => r.id)), said = new Set(words(message)), refused = new Set();
   for (const name of ['editar_lembrete', 'cancelar_lembrete']) {
     const tool = registry.map.get(name);

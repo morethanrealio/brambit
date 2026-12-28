@@ -93,7 +93,9 @@ test('changing a reminder the person did not name is refused once', async () => 
   assert.deepEqual(changed.splice(0), ['pill', 'car']);
   tools = await turn('Cancel the DENTÍST one');
   await tools.run('cancelar_lembrete', { descricao: 'dentist' });
+  tools = await turn('Cancel them all');
+  await tools.run('cancelar_lembrete', { id: 'car' });
   tools = await turn('Tomorrow at 9 instead', [{ role: 'assistant', content: 'Another subject' }]);
   await tools.run('editar_lembrete', { id: 'car' });
-  assert.deepEqual(changed, ['dentist', 'car']);
+  assert.deepEqual(changed, ['dentist', 'car', 'car']);
 });
