@@ -177,14 +177,14 @@ test('without a tool call, no keyword turns an answer into an inventory report',
 // This detects missing tool registration, mandatory hook, persistence or a later
 // free-form overwrite without opening any service or copying server logic.
 test('real server setup, provider control and finalization preserve receipts/cards and the typed snapshot',async()=>{
- const source=readFileSync(new URL('../web/server.mjs',import.meta.url),'utf8');
+ const AsyncFunction=(async()=>{}).constructor;const source=readFileSync(new URL('../web/server.mjs',import.meta.url),'utf8');
  const setup=source.slice(source.indexOf('  const inventoryCalculation = createInventoryCalculationSession('),source.indexOf('  // noTools: generates text ONLY'));
  const control=source.match(/    control:\{beforeAnswer:\(\)=>inventoryCalculation\.beforeAnswer\(\),afterTool:[^\n]+/)[0].trim().replace(/^control:/,'').replace(/,$/,'');
  const finalize=source.slice(source.indexOf('  // Inventory totals and row counts'),source.indexOf("  // The turn's images do NOT stay in the history:"));
  for(const l of locales){
   const f=fixture(l);const registry=new ToolRegistry();
-  const deps={createInventoryCalculationSession,message:f.message,baseHistory:[],userLang:l.language,idiomaResposta:l.language,noTools:false,ephemeral:false,agentCategory:'pessoal',kind:'chat',opts:{},registry,discoveryFrame:'',routineFrame:'',userInput:f.message,nowLine:'',confirmFailureNote:'',tail:''};
-  const actual=new Function(...Object.keys(deps),`${setup}\nreturn {inventoryCalculation,userInputForModel,control:${control}};`)(...Object.values(deps));
+  const deps={createInventoryCalculationSession,message:f.message,baseHistory:[],userLang:l.language,idiomaResposta:l.language,noTools:false,ephemeral:false,agentCategory:'pessoal',kind:'chat',opts:{},registry,discoveryFrame:'',routineFrame:'',userInput:f.message,nowLine:'',confirmFailureNote:'',tail:'',noteDeliveredReminders:async()=>'',userId:'u',agent:{id:'a'},thread:{id:'t'},userTz:'UTC',savedUserMsg:f.message};
+  const actual=await new AsyncFunction(...Object.keys(deps),`${setup}\nreturn {inventoryCalculation,userInputForModel,control:${control}};`)(...Object.values(deps));
   assert.equal(registry.defs[0].name,'calcular_inventario');assert.ok(!actual.userInputForModel.includes('inventory_sources'));
   let n=0;const result=await runAgent({provider:{name:'offline',complete:async()=>++n===1?toolCall(f.input):{stop:'end',text:'Total:13'}},tools:registry,control:actual.control,userInput:actual.userInputForModel});
   const fd={inventoryCalculation:actual.inventoryCalculation,text:'Total:13',termination:result.termination,renderCompletedActions:()=>l.language.startsWith('en')?'Action completed':'Ação concluída',actionJournal:{entries:[]},userLang:l.language,idiomaResposta:l.language,deterministicConfirmation:'PENDING CONFIRMATION',curationResult:null,searchCoverage:{finishEmail:text=>text},selo:false,messages:result.messages,stepCeiling:{annotate(){}}};
