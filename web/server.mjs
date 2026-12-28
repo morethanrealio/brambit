@@ -6163,7 +6163,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     enabled:!noTools && !ephemeral && agentCategory !== 'grupo' && !['routine','onboard'].includes(kind) && !opts.confirmationRestore,
   });
   if (inventoryCalculation.enabled) registry.add(inventoryCalculation.tool);
-  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${kind === 'routine' || ephemeral || noTools ? '' : await noteDeliveredReminders(registry, { userId, agentId: agent.id, threadId: thread.id, timeZone: userTz, history: baseHistory })}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
+  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${kind === 'routine' || ephemeral || noTools ? '' : await noteDeliveredReminders(registry, { userId, agentId: agent.id, threadId: thread.id, timeZone: userTz, history: baseHistory, message: savedUserMsg })}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
   // noTools: generates text ONLY, with NO tool available to the model. Shielding for
   // flows that only draft (e.g. broadcast preview): even if the prompt says
   // "send it now", the model has no way to call enviar_mensagem/email/etc. Nothing

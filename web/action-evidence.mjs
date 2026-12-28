@@ -187,6 +187,9 @@ function receipt(name, args, out) {
   if (name === 'consultar_evento') return trackerReadReceipt(out);
   if (TRACKER[name]) return trackerReceipt(name, out);
   const d = resultData(out);
+  // The call named another reminder than the one the person is answering
+  // (reminder-reply-note.mjs) and nothing ran: no action to vouch for.
+  if (d?.ok === false && d.code === 'OTHER_REMINDER') return null;
   if (['editar_lembrete','cancelar_lembrete'].includes(name)) return {family:'reminder',tool:name,
     state:d?.ok===true && validId(d.id) && typeof d.canal==='string' ? (name==='editar_lembrete'?'updated':'deleted') : d?.ok===false ? 'failed' : 'unknown',
     id:d?.id,target:d?.canal,at:d?.quando_legivel || d?.quando,inFlight:d?.inFlight===true,

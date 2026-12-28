@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { ToolRegistry } from '../core-proto/core.mjs';
+import { createActionJournal } from '../web/action-evidence.mjs';
 import { createReminderStoreFixture } from '../test-support/reminders/store-fixture.mjs';
 import { deliveredReminders, noteDeliveredReminders, reminderReplyNote } from '../web/reminder-reply-note.mjs';
 
@@ -67,4 +68,32 @@ test('the list of reminders repeats which one the person is answering', async ()
   // Opened again, the list may already show the change: the note does not come back.
   assert.equal(await registry.run('listar_lembretes', { full: true }), 'list true');
   assert.equal(await noteDeliveredReminders(new ToolRegistry(), { history: [] }, async () => []), '');
+});
+
+test('changing a reminder the person did not name is refused once', async () => {
+  const at = new Date(Date.now() + 3_600_000);
+  const pending = [{ id: 'pill', message: 'Take the pill', status: 'pending', channel: 'telegram', run_at: at, finished_at: new Date() },
+    { id: 'car', message: 'Renew the car insurance', status: 'pending', channel: 'telegram', run_at: at },
+    { id: 'dentist', message: 'Call the dentist', status: 'pending', channel: 'telegram', run_at: at }];
+  const changed = [];
+  const turn = async (message, history = [{ role: 'assistant', content: '⏰ Reminder: Take the pill' }]) => {
+    const registry = new ToolRegistry();
+    for (const name of ['editar_lembrete', 'cancelar_lembrete']) registry.add({ name, run: async args => { changed.push(args.id || args.descricao); return '{"ok":true}'; } });
+    await noteDeliveredReminders(registry, { history, message }, async () => pending.slice(0, 1), async () => pending);
+    return registry;
+  };
+  let tools = await turn('Tomorrow at 9 instead');
+  const refusal = JSON.parse(await tools.run('editar_lembrete', { id: 'car' }));
+  assert.equal(refusal.ok, false);
+  assert.match(refusal.message, /"Renew the car insurance", which the person did not name.*"Take the pill".*id=pill/);
+  // Nothing happened, so the reply carries no receipt of a failed action.
+  assert.doesNotMatch(String(createActionJournal().toolResult({ name: 'editar_lembrete', args: {} }, JSON.stringify(refusal))), /action_evidence/);
+  await tools.run('editar_lembrete', { id: 'pill' });
+  await tools.run('editar_lembrete', { id: 'car' });
+  assert.deepEqual(changed.splice(0), ['pill', 'car']);
+  tools = await turn('Cancel the DENTÍST one');
+  await tools.run('cancelar_lembrete', { descricao: 'dentist' });
+  tools = await turn('Tomorrow at 9 instead', [{ role: 'assistant', content: 'Another subject' }]);
+  await tools.run('editar_lembrete', { id: 'car' });
+  assert.deepEqual(changed, ['dentist', 'car']);
 });
