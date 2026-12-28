@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createActionJournal } from '../web/action-evidence.mjs';
+import { updateAnswer } from '../web/wiki.mjs';
 
 // Shapes taken from the "ja_fiz_sem_prova" cuts of 2026-09-30 to 2026-10-11,
 // rewritten with neutral data. A sentence that only describes, denies or asks
@@ -141,6 +142,22 @@ test('a note the memory already had is a stable success, not a doubt', () => {
   const j = createActionJournal();
   reminder(j); j.toolResult({ name:'memoria_anotar', args:{ pagina:'perfil' } }, 'Nada gravado (corrigir:ancora).');
   assert.match(j.finish('Pronto.'), /Não consegui confirmar/);
+});
+
+// The reconciler may correct the line of the fact instead of redefining the key:
+// the page is written and no key comes back. The tool answered "Nada gravado" and
+// the reply said it could not confirm a memory that was there (2026-12-17).
+test('a fact corrected in place on its page counts as saved', () => {
+  const state = (res) => {
+    const j = createActionJournal();
+    j.toolResult({ name:'memoria_atualizar', args:{ assunto:'corrida_domingo' } }, updateAnswer({ feitas:[], puladas:[], fatos:[], ...res }));
+    return j.entries[0].state;
+  };
+  assert.equal(state({ feitas:['fix(perfil)'] }), 'saved');
+  assert.equal(state({ feitas:['add(perfil)'], fatos:['corrida_domingo'] }), 'saved');
+  // Another line changed, the fact itself did not.
+  assert.equal(state({ feitas:['fix(casa)'], puladas:['definir:nao_gravado(corrida_domingo)'] }), 'unknown');
+  assert.equal(state({ puladas:['fix:ancora_nao_encontrada'] }), 'unknown');
 });
 
 // A failed editar_lista whose retry succeeds in the same turn must not leave the
