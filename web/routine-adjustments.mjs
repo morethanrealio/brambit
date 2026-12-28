@@ -20,8 +20,10 @@ import { readBody } from './http-body.mjs';
 export const MAX_ADJUSTMENTS = 10;
 export const ADJUSTMENT_MAX_CHARS = 240;
 // Routines with their own control follow structured parameters; their
-// corrections go through those parameters, not through free lines.
-const OWN_CONTROL_KEYS = ['curation', 'email_search', 'flight_monitor'];
+// corrections go through those parameters, not through free lines. An e-mail
+// search is not one of them: its parameters only say which e-mails to look for,
+// and what to show or leave out of them is still the task's text.
+const OWN_CONTROL_KEYS = ['curation', 'flight_monitor'];
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
@@ -135,7 +137,7 @@ const WHY_NOT = {
   TEXT_TOO_LONG: `The adjustment has more than ${ADJUSTMENT_MAX_CHARS} characters. Nothing was noted: rewrite it as one short line and call again.`,
   INVALID_DATE: 'valid_until must be a real date in the YYYY-MM-DD format. Nothing was noted.',
   NOT_FOUND: 'This routine no longer exists. Nothing was noted.',
-  OWN_CONTROL: 'This routine follows structured parameters (curation criteria, e-mail search or flight monitor) and takes no free adjustments. Nothing was noted: change its parameters with editar_rotina instead.',
+  OWN_CONTROL: 'This routine follows structured parameters (curation criteria or flight monitor) and takes no free adjustments. Nothing was noted: change its parameters with editar_rotina instead.',
 };
 
 // The two chat tools. They run right away, with no confirmation card: an
@@ -157,7 +159,7 @@ export function createRoutineAdjustmentTools({ userId, listRoutines, resolveRout
   };
   return [{
     name: ROUTINE_ADJUSTMENT_TOOLS[0],
-    description: `Notes a lasting ADJUSTMENT on one of the user's recurring routines: one short line that every next run of that routine follows, with priority over the routine's task text. Use it when the owner corrects or reshapes WHAT a routine delivers in a way that must still hold on the next runs: a restriction ("no leg exercises, my knee is injured"), a preference ("shorter, please", "skip the quote at the end"), or a fact that changes the delivery for some days ("I am travelling until Tuesday, the hotel has no gym": pass valid_until with that Tuesday). The routine they mean is usually the one whose delivery appears just above in this conversation, under its title. Do NOT use it to change the schedule, the channel or the title, to pause or resume (that is editar_rotina or cancelar_rotina), nor when the owner asks to rewrite the whole task (editar_rotina). It takes effect right away, with no confirmation card: after it returns ok, tell the owner in one sentence what you noted (and until when, if it has an end), and that they can see or remove it on the Routines screen or by asking you. Write the line in the owner's language and self-contained, because the routine reads it without this conversation. Several separate changes are one call each. A routine keeps at most ${MAX_ADJUSTMENTS} adjustments.`,
+    description: `Notes a lasting ADJUSTMENT on one of the user's recurring routines: one short line that every next run of that routine follows, with priority over the routine's task text. Use it when the owner corrects or reshapes WHAT a routine delivers in a way that must still hold on the next runs: a restriction ("no leg exercises, my knee is injured"), a preference ("shorter, please", "skip the quote at the end"), or a fact that changes the delivery for some days ("I am travelling until Tuesday, the hotel has no gym": pass valid_until with that Tuesday). The routine they mean is usually the one whose delivery appears just above in this conversation, under its title. Do NOT use it to change the schedule, the channel or the title, to pause or resume (that is editar_rotina or cancelar_rotina), nor when the owner asks to rewrite the whole task (editar_rotina). In a routine with an e-mail search, what to show or leave out of the e-mails it finds ("stop showing me the company bills") is an adjustment; which e-mails it looks for (sender, subject, days) is busca_email in editar_rotina. It takes effect right away, with no confirmation card: after it returns ok, tell the owner in one sentence what you noted (and until when, if it has an end), and that they can see or remove it on the Routines screen or by asking you. Write the line in the owner's language and self-contained, because the routine reads it without this conversation. Several separate changes are one call each. A routine keeps at most ${MAX_ADJUSTMENTS} adjustments.`,
     parameters: {
       type: 'object',
       properties: {

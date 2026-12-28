@@ -110,8 +110,10 @@ linked nor synced. The merge's real test needs a local Python with openpyxl
 A routine runs in its own conversation and delivers into the conversation of its
 channel, where the person answers. Two things carry that answer back to the run,
 both as blocks of the routine frame and both skipped for routines with their own
-control (curation, e-mail search, flight monitor; `routineHasOwnControl`, so a
-new kind of routine with structured parameters goes in that list):
+control (curation, flight monitor; `routineHasOwnControl`, so a new kind of
+routine whose parameters say everything it delivers goes in that list). An
+e-mail search routine takes the adjustments, because its parameters only say
+which e-mails to look for, but not the channel messages:
 
 - `web/routine-feedback.mjs`: the person's messages in the delivery channel's
   conversation since the routine last ran. The copy of a delivery kept in that

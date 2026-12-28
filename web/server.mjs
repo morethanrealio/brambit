@@ -140,7 +140,7 @@ import { imageHistoryMarkers, boundedImageCaption, readContextImage } from './im
 import { executeFlightMonitor, normalizeFlightMonitor } from './flight-monitor.mjs';
 import { previousFlightObservation, recordFlightObservation } from './db.mjs';
 import { channelThreadTitle, channelMessagesSinceLastRun, routineChannelFeedbackBlock } from './routine-feedback.mjs';
-import { activeAdjustments, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools, ROUTINE_ADJUSTMENT_TOOLS, registerRoutineAdjustmentRoutes } from './routine-adjustments.mjs';
+import { activeAdjustments, routineHasOwnControl, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools, ROUTINE_ADJUSTMENT_TOOLS, registerRoutineAdjustmentRoutes } from './routine-adjustments.mjs';
 import { routineExecutionFrame, judgeRoutineSilence, routineFinalText, routineCutResult, routineReminderDeliveryConflict, routineVarietyBlock, ROUTINE_REMINDER_CONFLICT, ROUTINE_NO_NEWS } from './routine-delivery.mjs';
 import { generateMessageDraft } from './message-draft.mjs';
 import { EMAIL_PAGINATION_RULE, trackEmailPagination } from './email-pagination.mjs';
@@ -6153,7 +6153,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const routineOwnControl = curationHistory !== null || !!opts.emailSearch || !!opts.flightMonitor;
   const routineFrame = routineExecutionFrame({ kind, title: routineTitle, channel: routineChannel })
     + (curationHistory !== null ? '\n\n' + curationPrompt(opts.curationConfig,curationHistory) : '')
-    + (emailSearchBlock ? '\n\n' + emailSearchBlock : '') + routineVarietyBlock(baseHistory, { kind, ownControl: routineOwnControl }) + routineAdjustmentsBlock(activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }), { kind, ownControl: routineOwnControl })
+    + (emailSearchBlock ? '\n\n' + emailSearchBlock : '') + routineVarietyBlock(baseHistory, { kind, ownControl: routineOwnControl }) + routineAdjustmentsBlock(activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }), { kind, ownControl: routineHasOwnControl(opts.routineConfig) })
     + (kind !== 'routine' || semDono || routineOwnControl ? '' : routineChannelFeedbackBlock(await channelMessagesSinceLastRun({ agentId: agent.id, userId, channel: routineChannel, title: routineTitle, routineThreadId: thread.id }), { kind, channel: routineChannel, timeZone: userTz }));
   const discoveryFrame = discovery.context
     ? `${discovery.context}\n\nMENSAGEM HUMANA ATUAL, PEDIDO PRIORITÁRIO (não é um check-in nem uma pendência antiga):\n`

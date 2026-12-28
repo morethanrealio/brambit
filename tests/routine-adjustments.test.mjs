@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { MAX_ADJUSTMENTS, activeAdjustments, addRoutineAdjustment, removeRoutineAdjustment, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools } from '../web/routine-adjustments.mjs';
 import { createRoutineSelect } from '../web/routine-select.mjs';
+import { routineAdjustments } from '../web/public/routines.mjs';
 
 const id = (n) => '00000000-0000-0000-0000-' + String(n).padStart(12, '0');
 const OWNER = id(1), OTHER = id(2), TZ = 'America/Sao_Paulo';
@@ -48,6 +49,12 @@ test('refuses what cannot be kept: a full list, a past date, a routine with its 
   // The expired line gave its place to a new one and left the database.
   assert.equal((await config(20)).adjustments.some((a) => a.id === 'old001'), false);
   assert.equal((await add(21, 'only bars')).code, 'OWN_CONTROL');
+  // An e-mail search says which e-mails to look for, not what to show of them:
+  // the line is kept, the search stays and the screen shows the line.
+  await routine(23, OWNER, { email_search: { provider: 'gmail', days: 1 } });
+  assert.equal((await add(23, 'No company bills')).ok, true);
+  assert.deepEqual((await config(23)).email_search, { provider: 'gmail', days: 1 });
+  assert.deepEqual(routineAdjustments({ config: await config(23), tz: TZ }).map((a) => a.text), ['No company bills']);
   await routine(22, OWNER);
   assert.equal((await add(22, 'travelling', { until: day(-1) })).code, 'PAST_DATE');
   assert.equal((await add(22, 'travelling', { until: '2026-02-30' })).code, 'INVALID_DATE');
