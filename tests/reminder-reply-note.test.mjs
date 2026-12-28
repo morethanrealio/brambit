@@ -37,8 +37,8 @@ test('the note names the reminders this conversation received, latest first', as
   const rows = await read();
   assert.deepEqual(rows.map(r => r.message.trim()), ['Drink water', 'Pay the bill']);
   const note = reminderReplyNote(rows, { timeZone: 'America/Sao_Paulo' });
-  assert.match(note, new RegExp(`"Drink water": repeats, next one .*id=${water.id}; quando_atual=`));
-  assert.match(note, /"Pay the bill": one-time, already fired/);
+  assert.match(note, new RegExp(`received the reminder "Drink water" \\(repeats, next one .*id=${water.id}, quando_atual=.*they mean "Drink water"`));
+  assert.match(note, /Before it: [^"]*"Pay the bill" \(one-time, already fired/);
   assert.deepEqual(await read({ userId: f.otherId }), []);
   assert.deepEqual(await read({ agentId: randomUUID() }), []);
   await f.db.query("UPDATE mtr_harness.reminder_occurrences SET scheduled_at = scheduled_at - interval '2 days'");

@@ -33,19 +33,25 @@ export async function deliveredReminders({ userId, agentId, threadId }, db = poo
 }
 
 // Returns the note already with the separation ('\n\n...') or '' when the
-// conversation received no reminder.
+// conversation received no reminder. It names the latest reminder in each
+// instruction: with a general rule about "the latest one", the model still
+// moved the reminder it found in the pending list.
 export function reminderReplyNote(rows = [], { timeZone } = {}) {
   if (!rows.length) return '';
   const when = value => new Date(value).toLocaleString('pt-BR', { timeZone, dateStyle: 'short', timeStyle: 'short' });
-  const lines = rows.map(r => {
+  const quote = r => {
     const text = String(r.message || '').replace(/\s+/g, ' ').trim();
-    return `- ${when(r.finished_at)}, "${text.length > MESSAGE_MAX_CHARS ? `${text.slice(0, MESSAGE_MAX_CHARS).trimEnd()}…` : text}": `
-      + (r.status === 'pending'
-        ? `repeats, next one ${when(r.run_at)} (id=${r.id}; quando_atual=${new Date(r.run_at).toISOString()}).`
-        : 'one-time, already fired, no longer in the pending list.');
-  });
-  return `\n\n(System context: reminders delivered in this conversation in the last ${WINDOW_HOURS} hours, latest first:\n${lines.join('\n')}\n`
-    + 'An answer that names no reminder ("done", "move this reminder to tomorrow") is about the latest one above, never about a pending one from listar_lembretes, unless the conversation after that delivery moved on to another reminder or subject. '
-    + '"Done" needs no tool: acknowledge it and leave every scheduled reminder as it is. '
-    + 'To deliver a one-time reminder again, create a new one with criar_lembrete with the same text and channel.)';
+    return `"${text.length > MESSAGE_MAX_CHARS ? `${text.slice(0, MESSAGE_MAX_CHARS).trimEnd()}…` : text}"`;
+  };
+  const state = r => r.status === 'pending'
+    ? `repeats, next one ${when(r.run_at)}, id=${r.id}, quando_atual=${new Date(r.run_at).toISOString()}`
+    : 'one-time, already fired, so listar_lembretes does not show it and editar_lembrete cannot move it';
+  const [last, ...before] = rows, name = quote(last);
+  return `\n\n(System context: at ${when(last.finished_at)} this conversation received the reminder ${name} (${state(last)}). `
+    + (before.length ? `Before it: ${before.map(r => `${when(r.finished_at)}, ${quote(r)} (${state(r)})`).join('; ')}. ` : '')
+    + `When the person says "this reminder", "it", "done" or "remind me again" without naming a reminder, they mean ${name}, not a pending one, unless the conversation has moved on to something else since then. `
+    + `"Done": just acknowledge it, with no tool; every scheduled reminder stays as it is. `
+    + (last.status === 'pending'
+      ? `Another time for the next notice: editar_lembrete with the id and quando_atual above.)`
+      : `Another time ("move it to tomorrow", "again in an hour"): criar_lembrete with the text ${name}, on the same channel.)`);
 }
