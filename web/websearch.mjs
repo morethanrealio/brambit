@@ -284,7 +284,10 @@ export function searchKey(consulta, dataInicio, dataFim) {
   return `${[...new Set(palavras)].sort().join(' ')}|${dataInicio || ''}|${dataFim || ''}`;
 }
 
-export const SEARCH_LIMIT_MSG = (max) => `LIMITE DE BUSCAS DESTE TURNO ATINGIDO (${max}). Nenhuma busca nova foi feita e as próximas também não serão. NÃO chame buscar_web nem pesquisar de novo agora: responda JÁ com o que você levantou até aqui, diga com honestidade o que ficou sem confirmar e ofereça continuar numa próxima mensagem.`;
+// The limit is ours, not the person's plan: told about it, they thought they
+// had used up a quota (25/12). So the text carries no number and asks for what
+// was not confirmed instead.
+export const SEARCH_LIMIT_MSG = 'BUSCAS ENCERRADAS NESTA RESPOSTA. Nenhuma busca nova foi feita e as próximas também não serão: NÃO chame buscar_web nem pesquisar de novo agora. Responda JÁ com o que você levantou até aqui e diga com honestidade, em uma frase, quais informações ficaram sem confirmar. Este aviso é só para você: NÃO fale em limite, teto, cota, turno ou quantidade de buscas, porque a pessoa entende que foi ela quem estourou um limite de uso. Se fizer sentido, ofereça procurar o que faltou.';
 
 export function createSearchBudget({ max = MAX_SEARCHES_PER_TURN() } = {}) {
   const cache = new Map();
@@ -301,7 +304,7 @@ export function createSearchBudget({ max = MAX_SEARCHES_PER_TURN() } = {}) {
     // (including if the first one is still in progress). Ceiling: doesn't search.
     async run(key, doSearch) {
       if (cache.has(key)) { hits += 1; return { text: await cache.get(key), cached: true }; }
-      if (used >= max) { blocked += 1; return { text: SEARCH_LIMIT_MSG(max), limited: true }; }
+      if (used >= max) { blocked += 1; return { text: SEARCH_LIMIT_MSG, limited: true }; }
       used += 1;
       const p = Promise.resolve().then(doSearch);
       cache.set(key, p);

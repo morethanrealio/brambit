@@ -5857,7 +5857,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         if (!objetivo || !String(objetivo).trim()) return 'ERRO: objetivo vazio.';
         // Per-turn guard (2026-09-28 case): the search cap is for the whole
         // turn; once hit, no more sub-agents spin up.
-        if (searchBudget.exhausted) return SEARCH_LIMIT_MSG(searchBudget.max);
+        if (searchBudget.exhausted) return SEARCH_LIMIT_MSG;
         try {
           // The list at the end shows the main model where each [n] came from.
           const resumo = await runResearchSubagent({ objetivo, formato, onToolOutput: saidaDeSubagente, onUsage: (e) => mediaUsages.push(e), language: userLang, searchBudget, fontes: fontesDoTurno });
