@@ -29,7 +29,7 @@ await b.run('k2', buscar('c'));
 await b.run('k3', buscar('d'));
 t('exhausted at the cap', b.exhausted && b.used === 3);
 const r5 = await b.run('k4', buscar('e'));
-t('above the cap does not search', r5.limited && reais === 3 && r5.text === SEARCH_LIMIT_MSG(3));
+t('above the cap does not search', r5.limited && reais === 3 && r5.text === SEARCH_LIMIT_MSG);
 t('repeated still works after the cap', (await b.run(searchKey('Bacurau streaming'), buscar('f'))).cached && reais === 3);
 
 // Error doesn't get cached and doesn't block the next attempt
@@ -47,14 +47,14 @@ t('parallel deduplicates', n3 === 1 && p1.text === 'lento' && p2.text === 'lento
 
 // A tool with exhausted budget never reaches the network
 const tool = webSearchTool({ budget: createSearchBudget({ max: 0 }) });
-t('blocked tool returns cap warning', (await tool.run({ consulta: 'qualquer coisa' })) === SEARCH_LIMIT_MSG(0));
+t('blocked tool returns cap warning', (await tool.run({ consulta: 'qualquer coisa' })) === SEARCH_LIMIT_MSG);
 t('empty query still errors', (await tool.run({ consulta: ' ' })).startsWith('ERRO'));
 
 // Server wiring: budget shared with the research sub-agent
 const src = readFileSync(new URL('../web/server.mjs', import.meta.url), 'utf8');
 t('main agent uses the turn budget', src.includes('webSearchTool({ onUsage: (e) => mediaUsages.push(e), budget: searchBudget, fontes: fontesDoTurno, language: idiomaResposta })'));
 t('sub-agent uses the same budget', src.includes('webSearchTool({ onUsage, budget: searchBudget, fontes, language })') && src.includes('language: userLang, searchBudget, fontes: fontesDoTurno })'));
-t('search stops when the turn cap is hit', src.includes('if (searchBudget.exhausted) return SEARCH_LIMIT_MSG(searchBudget.max);'));
+t('search stops when the turn cap is hit', src.includes('if (searchBudget.exhausted) return SEARCH_LIMIT_MSG;'));
 t('no separate search cap', !src.includes('MAX_PESQUISAS_POR_TURNO'));
 t('repeated balance message in the conversation does not save a reply', src.includes('skipAssistant: creditStopRepetida') && src.includes("creditReplyGuard.allow(thread.id, termination, text)"));
 t('repeated balance message comes back suppressed', src.includes("return { text: '', attachments: [], deviceAction, suppressed: true };"));

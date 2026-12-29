@@ -176,9 +176,7 @@ export function wikiTools(userId, { fonte = {} } = {}) {
           paginas: {}, titulos, fonte: { ...fonte, origem: 'memoria_atualizar' }, origem: 'conversa',
           logTag: 'tool=memoria_atualizar', criarPagina: true,
         });
-        if (!res.fatos.length && res.puladas.some((x) => x.includes(':ja_existe('))) return `Já estava anotado (${res.puladas.join(', ')}).`;
-        if (!res.fatos.length) return `Nada gravado (${res.puladas.join(', ') || 'nenhuma operação válida'}).`;
-        return `Memória atualizada: ${res.feitas.join(', ')} [${res.fatos.join(', ')}]`;
+        return updateAnswer(res);
       },
     },
     {
@@ -848,6 +846,17 @@ export function filtrarEscritoNoTurno(ops, fatos, origem, turnId) {
     return !alvo;
   });
   return { ops: ficam, puladas };
+}
+
+// What memoria_atualizar answers. The reconciler may correct the line where the fact
+// already is (`fix`) instead of redefining the key: the page is written and `fatos`
+// comes back empty, which used to read as "Nada gravado" and made the reply doubt a
+// memory that was there. A skipped operation other than "already there" is a failure.
+export function updateAnswer({ feitas, puladas, fatos }) {
+  const failed = puladas.some((x) => !/:(?:ja_existe\(|igual$|duplicado$)/.test(x));
+  if (fatos.length || (feitas.length && !failed)) return `Memória atualizada: ${feitas.join(', ')}${fatos.length ? ` [${fatos.join(', ')}]` : ''}`;
+  if (puladas.some((x) => x.includes(':ja_existe('))) return `Já estava anotado (${puladas.join(', ')}).`;
+  return `Nada gravado (${puladas.join(', ') || 'nenhuma operação válida'}).`;
 }
 
 async function escreverComFatos(userId, ops, { paginas, titulos = {}, fonte = {}, origem = '', dryRun = false, logTag = '', criarPagina = false }) {

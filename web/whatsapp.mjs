@@ -24,8 +24,8 @@ import { markdownParaWa } from './wa-format.mjs';
 import { comReenvio, criarAvisoCanal } from './channel-notice.mjs';
 import { imagemParaWa } from './wa-image.mjs';
 import { avisarEntrega, esperarEntrega } from './wa-delivery.mjs';
-import { isAckOnly } from './whatsapp-held-delivery.mjs';
 import { profileNames } from './whatsapp-inbox.mjs';
+import { heldTurnNote } from './whatsapp-held-delivery.mjs';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 // The installation's number, and the number a send leaves through: the installation's
@@ -732,6 +732,16 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
   let closing=false,pumpPromise=null,pollTimer=null,lastPrune=0;
   const failInbox=async(parts,reason)=>{const values=ids(parts);if(values.length)await inbox.uncertain(values,reason);};
   const releaseParts=parts=>{for(const id of ids(parts))loaded.delete(id);};
+  // Someone is still owed an answer on this number (`except`: the turn that asks).
+  const busy=(from,except=null)=>preparing.has(from)||buffers.has(except)||[...running.keys(),...buffers.keys()].some(k=>k!==except&&JSON.parse(k)[0]===from);
+  // Any message reopens the 24h window: what a scheduled delivery held goes out, formatted.
+  const releaseHeld=(from,userId)=>heldDelivery.release({phone:from,userId,send:t=>sendText(from,t,{requireReceipt:true})});
+  async function releaseAfterAnswer(from,{userId=null,except=null}={}){
+    if(!heldDelivery||busy(from,except))return;
+    const link=await db.getWhatsAppLink(from).catch(()=>null);
+    if(link?.enabled&&(!userId||link.user_id===userId))await releaseHeld(from,link.user_id);
+  }
+  const heldNote=(from,userId)=>heldDelivery?.upcoming?heldDelivery.upcoming({phone:from,userId}).then(heldTurnNote).catch(()=>null):null;
   async function sameRecipient(from,userId){const link=await db.getWhatsAppLink(from);return !!link?.enabled&&link.user_id===userId;}
   async function takePending(token){
     const parts=token.pending;
@@ -761,7 +771,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
     for(const p of b.parts){if(count&&(count>=MAX_BATCH||imageCount+(p.images?.length||0)>MAX_IMAGES||fileCount+(p.files?.length||0)>MAX_FILES))break;count++;imageCount+=p.images?.length||0;fileCount+=p.files?.length||0;}
     if(count<b.parts.length){const remaining=b.parts.slice(count);b.parts=b.parts.slice(0,count);buffers.set(key,{...b,parts:remaining,timer:null});}
     const {from}=b,token={pending:[],consumed:[...b.parts]};running.set(key,token);
-    let finishHeartbeat=async()=>{},fase='turno',text='';
+    let finishHeartbeat=async()=>{},fase='turno',text='',leaseLost=false;
     try{
       const liveAgent=await loadAgent(b.agentId,b.userId);
       if(!await sameRecipient(from,b.userId)||!liveAgent){
@@ -781,6 +791,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
         pollNewUserMsg:INTERJECT_ON()?()=>takePending(token):null,
         confirmationTarget:batchedConfirmationTarget(b.parts.map(p=>p.confirmationTarget)),
         confirmationInputId:inputIds(b.parts).length?'whatsapp:'+inputIds(b.parts).join('|'):null,
+        turnNote:await heldNote(from,b.userId),
       });
       await finishHeartbeat();
       if(!await sameRecipient(from,b.userId))throw Object.assign(Error('Recipient changed'),{code:'WA_RECIPIENT_CHANGED'});
@@ -806,6 +817,7 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       if(inbox)await inbox.complete(ids(token.consumed));
     }catch(e){
       await finishHeartbeat();console.error('[whatsapp] conversation error:',e?.code||e?.name||'error');
+      leaseLost=e?.code==='WA_INBOX_CONFLICT';
       if(inbox)await failInbox(token.consumed,e?.code==='WA_RECIPIENT_CHANGED'?'recipient_changed':e?.code==='WA_REPLY_NOT_DELIVERED'?'delivery_failed':'execution_or_delivery_uncertain').catch(()=>{});
       // Never replay the turn: `turno` asks whether to try again, `entrega` says the
       // ready reply did not arrive. Both notices enter the thread history, so the
@@ -814,7 +826,9 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       if(e?.code!=='WA_RECIPIENT_CHANGED'&&e?.code!=='WA_INBOX_CONFLICT'&&b.agent&&await sameRecipient(from,b.userId).catch(()=>false))
         await avisar({agent:b.agent,userId:b.userId,tipo:fase,mensagem:text,enviar:t=>sendText(from,t)});
     }finally{
-      await finishHeartbeat();running.delete(key);releaseParts(token.consumed);
+      await finishHeartbeat();
+      if(!leaseLost&&!token.pending.length)await releaseAfterAnswer(from,{userId:b.userId,except:key});
+      running.delete(key);releaseParts(token.consumed);
       for(const part of token.pending)await enqueue(from,part,{interject:false});
       if(buffers.has(key))scheduleFlush(key);
     }
@@ -944,7 +958,11 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
   async function handleMessage(msg) {
     const media=!!msg.from&&MEDIA_TYPES.has(msg.type);
     if(media)holdBurst(msg.from);
-    try{return await prepareMessage(msg);}finally{if(media)releaseBurst(msg.from);}
+    let queued;
+    try{queued=await prepareMessage(msg);}finally{if(media)releaseBurst(msg.from);}
+    // Answered right here (menu, reaction, notice): no turn will release what is held.
+    if(!queued&&msg.from&&!msg._number)await releaseAfterAnswer(msg.from);
+    return queued;
   }
   async function prepareMessage(msg) {
     const from = msg.from; // sender phone number in E.164 without '+', e.g. "5511999998888"
@@ -999,11 +1017,11 @@ export function createWhatsAppHandler({ runConversation, reactionConfirm, loadAg
       return;
     }
 
-    // Any message reopens the window: content held by a scheduled delivery goes
-    // out now, formatted. A bare "ok" (or a reaction on the notice) was only
-    // asking for it, so it gets no turn of its own.
-    const released = heldDelivery ? await heldDelivery.release({ phone: from, userId: link.user_id, send: (t) => sendText(from, t, { requireReceipt: true }) }) : [];
-    if (released.length && isAckOnly(msg, released)) return;
+    // A bare "ok" (or a reaction on the notice) only asks for the content held by a
+    // scheduled delivery: it goes out now and the message gets no turn of its own.
+    // Any other message gets its answer first (releaseAfterAnswer).
+    if (heldDelivery && !busy(from) && await heldDelivery.asksForContent({ phone: from, userId: link.user_id, msg }).catch(() => false)
+      && (await releaseHeld(from, link.user_id)).length) return;
 
     // Reaction (👍/👎) on a message: confirms/cancels a pending action without
     // text. Thumbs up confirms a regular action; for irreversible ones the server asks for text.

@@ -110,8 +110,10 @@ linked nor synced. The merge's real test needs a local Python with openpyxl
 A routine runs in its own conversation and delivers into the conversation of its
 channel, where the person answers. Two things carry that answer back to the run,
 both as blocks of the routine frame and both skipped for routines with their own
-control (curation, e-mail search, flight monitor; `routineHasOwnControl`, so a
-new kind of routine with structured parameters goes in that list):
+control (curation, flight monitor; `routineHasOwnControl`, so a new kind of
+routine whose parameters say everything it delivers goes in that list). An
+e-mail search routine takes the adjustments, because its parameters only say
+which e-mails to look for, but not the channel messages:
 
 - `web/routine-feedback.mjs`: the person's messages in the delivery channel's
   conversation since the routine last ran. The copy of a delivery kept in that
@@ -124,6 +126,11 @@ new kind of routine with structured parameters goes in that list):
   `config`) and is left out of the snapshots that edit and delete proposals
   compare, like `execution`: a new key the platform writes by itself needs the
   same two things.
+
+Rewriting a routine's task text replaces it whole, so `editar_rotina` (the full
+tool and the no-credit one) refuses the first call of a turn that brings a new
+text and returns the current one (`web/routine-edit-target.mjs`); the same call
+again goes through. A test that rewrites a text calls the tool twice.
 
 An e-mail search routine (`email_search` in the routine's config) is run by the
 platform before the model, which only gets the list as a block of the frame
@@ -147,6 +154,27 @@ start is its oldest part. A conversation where a row with role `user` is not the
 person writing (a routine's own conversation, a webhook, a team assistant's
 channel) keeps the plain line: a new kind of conversation like those goes in
 `personWritesHere`.
+
+## When each message was written
+
+Messages in `threads.history` carry `at` (ISO), stamped once when they are saved
+(`web/message-clock.mjs`); older ones have none and are left as they are. The date
+reaches the model only in the copy sent to it (`messagesForModel` in `runAgent`)
+and in what the summarizer reads, never in the stored or shown text. Code that
+adds a message to a conversation goes through `appendThreadMessage` or
+`mergeThreadHistory` (`web/thread-history.mjs`), or the model will not know its day.
+
+## When the reply says it recorded something
+
+`web/action-evidence.mjs` checks "I noted it" against the receipts of the turn. With
+no receipt, the model first gets one short run to record what it said, unseen by the
+person (`web/unkept-record.mjs`); only then does an unproven sentence give way to
+the reason that run gave, or is cut. That run offers just the memory, list and
+reminder tools named there: never add one that reaches another person. A new tool
+that records something for the person needs a receipt in `action-evidence.mjs`, or a
+place in its `NOTED` set, or its true sentences are cut and the record is made
+twice. Words that also say other things ("created", "added") only start the run
+(`recordHint`): their sentence is cut only when the run could not record it.
 
 ## Deferred tool groups
 

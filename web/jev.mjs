@@ -107,3 +107,12 @@ export function jevFreshCheckClaim(text) {
     state: `Contexto: Texto é a resposta do ASSISTENTE num turno em que ele NÃO chamou nenhuma ferramenta.\nResposta do assistente:\n${text}`,
     criteria: { alegacao_falsa: 'afirma ter verificado/consultado algo agora', ok: 'não afirma verificação feita agora' } });
 }
+
+// #49 the routine's final text only says there is nothing to deliver, against
+// a task that asks for silence in that case.
+export function jevRoutineSilence({ task, text }) {
+  return jevChoice({ trava: '#49',
+    instructions: 'Classifique o TEXTO FINAL de uma rotina automática, considerando a tarefa que a pessoa escreveu.',
+    state: `Contexto: a rotina rodou sozinha e o texto final vai ser enviado à pessoa como mensagem.\nTarefa da rotina:\n${task}\nTexto final:\n${text}`,
+    criteria: { nada_a_entregar: 'só informa que hoje não há o que enviar (com ou sem o motivo), e a tarefa manda não enviar nada nesse caso', entrega: 'traz o conteúdo, o lembrete, o alerta ou o relatório que a tarefa pede, ou a tarefa não manda ficar em silêncio nesse caso', problema: 'relata erro, falha, acesso negado, dado que faltou ou dúvida, ou pede algo à pessoa' } });
+}

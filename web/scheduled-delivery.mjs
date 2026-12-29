@@ -138,10 +138,10 @@ export function createScheduledDelivery({
   // long text. Keep the content, send a short notice through the template and
   // let the person's reply release it formatted (web/whatsapp-held-delivery.mjs).
   // Null when it can go out as it is, or when the window is open or unknown.
-  async function holdOnWhatsApp(target, phone, content, notice, tracking) {
+  async function holdOnWhatsApp(target, phone, content, notice, { tracking, routineId, noContent = false } = {}) {
     if (!heldWhatsApp || !whatsappWindowOpen || !phone || !needsHolding(content, whatsappTemplateMax)) return null;
     try { if (await whatsappWindowOpen(phone) !== false) return null; } catch { return null; }
-    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, phone, body: content });
+    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, routineId, phone, body: content, noContent });
     let receipt;
     try {
       receipt = await sendWhatsAppProactive(phone, notice, { templateText: notice, retryUnknown: false, tracking });
@@ -232,7 +232,8 @@ export function createScheduledDelivery({
   }
   const deliverToChannel = async (...args) => (await sendToChannel(...args)).receipt;
 
-  async function deliverRoutine(r, text) {
+  // `noContent`: the text only says why this run brought nothing (routineCutResult).
+  async function deliverRoutine(r, text, { noContent = false } = {}) {
     if (text?.type === 'curation-v1') {
       if (text.channel !== (r.channel || 'none') || text.userId !== r.user_id || text.routineId !== r.id) {
         throw deliveryFailure('CURATION_SCOPE_INVALID', 'Escopo da entrega de curadoria inválido.');
@@ -277,7 +278,7 @@ export function createScheduledDelivery({
     if (r.channel === 'whatsapp' && !typed && !(body.length > 3500 && r.email) && heldWhatsApp && waEnabled()) {
       const link = await getWhatsAppLinkForUser(r.user_id);
       const held = link?.enabled === false ? null
-        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }));
+        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }), { routineId: r.id, noContent });
       // Held content reaches the chat only on release; a "yes" in the chat
       // must still find the routine's card meanwhile.
       if (held) { await handOffConfirmations?.(r, body); return held; }
@@ -318,31 +319,42 @@ export function createScheduledDelivery({
     const text = String(rem.message || '').trim();
     if (!text) throw deliveryFailure('REMINDER_EMPTY', 'Lembrete sem mensagem.');
     const prefix = textosEntrega(rem.user_language).lembrete;
+    const seen = `${prefix}: ${text}`;
+    // The answer ("done", "move it to tomorrow") arrives in the channel's
+    // conversation, so the accepted reminder is written there; without it the
+    // assistant picked another reminder to change. E-mail finds that
+    // conversation by the subject.
+    const accepted = async (raw, title) => {
+      const receipt = requireDeliveryReceipt(raw, rem.channel);
+      await persistProactiveToThread({ ...rem, title }, seen);
+      return receipt;
+    };
     if (rem.channel === 'telegram') {
       const bot = await getTelegramBotForDelivery(rem.user_id, rem.agent_id);
       if (!bot?.token || !bot.chat_id) throw deliveryFailure('TELEGRAM_NOT_CONNECTED', 'Telegram não conectado.');
-      const receipt = await sendTelegramMessage(bot.token, bot.chat_id, `${prefix}: ${text}`);
-      return requireDeliveryReceipt({ ok: true, id: receipt?.message_id == null ? null : String(receipt.message_id) }, 'telegram');
+      const receipt = await sendTelegramMessage(bot.token, bot.chat_id, seen);
+      return accepted({ ok: true, id: receipt?.message_id == null ? null : String(receipt.message_id) });
     }
     if (rem.channel === 'email') {
       if (!rem.email) throw deliveryFailure('EMAIL_NOT_CONNECTED', 'Usuário sem e-mail.');
-      return requireDeliveryReceipt(await sendEmail({
-        to: rem.email, subject: `${prefix}${text.length <= 60 ? ': ' + text : ''}`,
+      const subject = text.length <= 60 ? seen : prefix;
+      return accepted(await sendEmail({
+        to: rem.email, subject,
         text: `${textosEntrega(rem.user_language).oi(primeiroNome(rem.user_name))}\n\n${text}\n\n— ${rem.agent_name}`,
         fromName: rem.agent_name,
-      }), 'email');
+      }), subject);
     }
     if (rem.channel === 'whatsapp') {
       if (!waEnabled()) throw deliveryFailure('WHATSAPP_NOT_CONFIGURED', 'WhatsApp não configurado.');
       const link = await getWhatsAppLinkForUser(rem.user_id);
       if (!link?.wa_phone || link.enabled === false) throw deliveryFailure('WHATSAPP_NOT_CONNECTED', 'WhatsApp não conectado.');
-      const held = await holdOnWhatsApp(rem, link.wa_phone, `${prefix}: ${text}`, heldNotice('reminder', rem.user_language, { summary: reminderSummary(text) }), tracking);
+      const held = await holdOnWhatsApp(rem, link.wa_phone, seen, heldNotice('reminder', rem.user_language, { summary: reminderSummary(text) }), { tracking });
       if (held) return held;
-      const receipt = await sendWhatsAppProactive(link.wa_phone, `${prefix}: ${text}`, {
+      const receipt = await sendWhatsAppProactive(link.wa_phone, seen, {
         retryUnknown: false, tracking,
         proseFallback: (body) => whatsappProse({ agent_id: rem.agent_id, user_id: rem.user_id }, body),
       });
-      return requireDeliveryReceipt({ ok: true, id: receipt?.wamid || null }, 'whatsapp');
+      return accepted({ ok: true, id: receipt?.wamid || null });
     }
     throw deliveryFailure('DELIVERY_CHANNEL_UNSUPPORTED', 'Canal de lembrete não suportado.');
   }

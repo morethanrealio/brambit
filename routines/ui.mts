@@ -4,7 +4,7 @@ type Agent={id:string;name:string};
 export type Adjustment={id:string;text:string;at?:string;until?:string};
 // The adjustments that still apply today in the routine's time zone. Routines with their own control take none.
 export function routineAdjustments(r:Routine,now=new Date()):Adjustment[]{
- const config=r.config||{};if(['curation','email_search','flight_monitor'].some(k=>k in config)||!Array.isArray(config.adjustments))return [];
+ const config=r.config||{};if(['curation','flight_monitor'].some(k=>k in config)||!Array.isArray(config.adjustments))return [];
  let today=now.toISOString().slice(0,10);try{today=new Intl.DateTimeFormat('en-CA',{timeZone:r.tz||'UTC'}).format(now);}catch{/* unknown zone: UTC day */}
  return (config.adjustments as Adjustment[]).filter(a=>a&&typeof a.id==='string'&&typeof a.text==='string'&&a.text.trim()!==''&&(!a.until||a.until>=today));
 }

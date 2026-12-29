@@ -1,4 +1,5 @@
 import { tagIdioma } from './locale.mjs';
+import { CREDIT_STOP_REASONS } from './execution-credit-errors.mjs';
 // Window of one scheduler tick (60s): protects only the immediate delivery of the
 // execution on the SAME channel, not future reminders nor action routines (none).
 export const ROUTINE_DELIVERY_WINDOW_MS = 60_000;
@@ -46,7 +47,8 @@ export function routineReminderDeliveryConflict({ kind, channel, reminderChannel
 export const ROUTINE_REMINDER_CONFLICT = 'NÃO criei outro lembrete: esta rotina já terá a resposta entregue automaticamente neste canal. Dentro do próximo minuto, devolva o texto do lembrete diretamente como resposta final, sem dizer que já enviou e sem tentar adiar a própria entrega. Esta trava não altera a recorrência da rotina. Lembretes futuros independentes, fora dessa janela, continuam disponíveis.';
 
 // Exit protocol, not a semantic novelty detector: the decision about the
-// task's condition stays with the model. It only consumes an EXACT signal in the
+// task's condition stays with the model (judgeRoutineSilence, below, only reads
+// a report that says so). It only consumes an EXACT signal in the
 // routine context. A known partial coverage prevents silence.
 export function routineFinalText(text, { kind, completed = false, failed = false, language } = {}) {
   const s = String(text ?? '');
@@ -58,6 +60,39 @@ export function routineFinalText(text, { kind, completed = false, failed = false
   return ''; // The mandatory coverage notice is applied afterward, including here.
 }
 
+// The task says that in some case nothing should be sent (pt/en/es). Broad on
+// purpose: it only decides whether the judge below is asked.
+const SILENCE_HINT = /sil[êe]nci|silen(?:t|ce)|quiet|\bnada\b|\bnothing\b|\b(?:n[ãa]o|nunca|no)\s+(?:me\s+|te\s+|l[ea]s?\s+)?(?:envi|env[íi]|mand|avis|entreg|notifi|chame|escrev|escrib|responda|fale|fa[çc]a|hagas|digas?)|\b(?:s[óo]|somente|apenas|solo|s[óo]lamente|only)\s+(?:me\s+)?(?:envi|env[íi]|mand|avis|av[íi]s|entreg|notif|cham|escrev|escrib|respond|fal|send|message|tell|alert|text|ping|write|if|when|se|si|quando|cuando)|\b(?:message|notify|tell|alert|text|ping|write)\s+me\s+only|\b(?:do\s+not|don['’]?t|never)\s+(?:send|message|notify|tell|alert|text|ping|write|reply)/iu;
+// A no-op report is a couple of sentences; longer text is content.
+const NO_OP_MAX_CHARS = 600;
+const TASK_MAX_CHARS = 700;
+
+// What the judge reads of the task: all of it, or, in a long one, the
+// sentences about silence with the sentence before each (it holds the case).
+function silenceRequest(task) {
+  const whole = String(task ?? '').replace(/\s+/g, ' ').trim();
+  if (!SILENCE_HINT.test(whole)) return '';
+  if (whole.length <= TASK_MAX_CHARS) return whole;
+  const sentences = whole.split(/(?<=[.!?;])\s+/);
+  const about = sentences.map((s) => SILENCE_HINT.test(s));
+  return sentences.filter((_, i) => about[i] || about[i + 1]).join(' ').slice(0, TASK_MAX_CHARS);
+}
+
+// The model sometimes ignores the protocol above and delivers the report that
+// there was nothing to deliver ("No reminder today: ..."), against a task that
+// asks for silence in that case. Real case of 2026-12-16 and 23: 2 of the 26 runs
+// of one daily routine, with nothing wrong in those turns. Only a report
+// with nothing else becomes the signal; content, a problem, a doubt or no
+// verdict is delivered as it came. `judge` is null when Jev is off.
+export async function judgeRoutineSilence(text, { kind, channel, ownControl = false, task, completed = false, failed = false, judge = null } = {}) {
+  const value = String(text ?? '').trim();
+  if (!judge || kind !== 'routine' || !CHANNELS[channel] || ownControl || !completed || failed) return text;
+  if (!value || value === ROUTINE_NO_NEWS || value.length > NO_OP_MAX_CHARS) return text;
+  const request = silenceRequest(task);
+  if (!request || await judge({ task: request, text: value }) !== 'nada_a_entregar') return text;
+  return ROUTINE_NO_NEWS;
+}
+
 // A routine turn the loop had to salvage (loop_break / step limit / truncated
 // output) did not finish cleanly: with no clean finish the model tends to echo a
 // previous delivery, and the text can be stale or incomplete (RSI 2026-10-27: a
@@ -67,14 +102,19 @@ export function routineFinalText(text, { kind, completed = false, failed = false
 // records as 'partial' (never 'complete'), so a cut is never passed off as a
 // finished run. A clean finish (no termination, or the core's 'completed')
 // changes nothing.
+// `noContent` marks a run whose text only says why it brought nothing: a credit
+// stop, a cut with no text, or what the caller already knows (the no-balance
+// notice, an e-mail search that failed). Held on WhatsApp, it does not replace
+// the last delivery that has content (whatsapp-held-delivery.mjs).
 const ROUTINE_CUT_NOTE_PT = 'Tive um problema nesta execução. Se a resposta estiver incompleta me avisa que eu faço uma dupla checagem.';
 const ROUTINE_CUT_NOTE = {
   en: 'I had a problem in this run. If the answer looks incomplete, let me know and I will double-check it.',
   es: 'Tuve un problema en esta ejecución. Si la respuesta parece incompleta, avísame y hago una doble verificación.',
 };
-export function routineCutResult(text, termination, language) {
-  if (!termination || termination === 'completed') return text;
+export function routineCutResult(text, termination, language, { noContent = false } = {}) {
+  if (!termination || termination === 'completed') return noContent && text ? { text, noContent } : text;
   const note = ROUTINE_CUT_NOTE[tagIdioma(language)] || ROUTINE_CUT_NOTE_PT;
   const body = String(text ?? '').trim();
-  return { text: body ? `${body}\n\n${note}` : note, contentStatus: 'partial' };
+  return { text: body ? `${body}\n\n${note}` : note, contentStatus: 'partial',
+    ...(noContent || !body || CREDIT_STOP_REASONS.has(termination) ? { noContent: true } : {}) };
 }

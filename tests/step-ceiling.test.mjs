@@ -37,11 +37,15 @@ test('bump respects the hard cap even for a larger base (livre mode)', () => {
   assert.equal(r.maxSteps, 60); // 40 * 2 = 80, capped at BUMP_CAP (60)
 });
 
-test('bumped turn hits the ceiling AGAIN (already escalated): budget goes back to base, ceilingRetry stays on', () => {
+test('after the split proposal, the part the person sends is a new request: base budget, no second split', () => {
   const prev = { role: 'assistant', content: 'wip', termination: 'step_limit', stepCeilingEscalated: true };
   const r = ceilingBudgetForTurn([prev], 22);
   assert.equal(r.maxSteps, 22);
-  assert.equal(r.ceilingRetry, true);
+  assert.equal(r.ceilingRetry, false);
+  // and if that part also hits the ceiling, its own "continue" gets the bump.
+  const persisted = { role: 'assistant', content: 'wip' };
+  r.annotate(persisted, 'step_limit');
+  assert.equal(ceilingBudgetForTurn([persisted], 22).maxSteps, 44);
 });
 
 test('annotate marks the streak on the persisted message only when this turn also hit the ceiling', () => {
@@ -122,4 +126,45 @@ test('offerContinue=false with an empty salvage: empty text, no "continue" fallb
   const r = await runAgent({ provider: neverEndingProvider, tools, system: 's', userInput: 'tem o spray?', maxSteps: 2, offerContinue: false });
   assert.equal(r.termination, 'step_limit');
   assert.equal(r.text, '');
+});
+
+// The closing call sometimes comes back as one more tool call and no text; the person
+// then got only the fixed sentence. One more call, for text only, brings the real answer.
+test('closing that comes back as a tool call is asked once more for text', async () => {
+  n = 0;
+  let closings = 0;
+  const provider = {
+    name: 'offline',
+    complete: async (req) => {
+      if (req.tools?.length || closings++ === 0) return neverEndingProvider.complete(req);
+      return { stop: 'end', text: 'Corrigi janeiro. Falta fevereiro.' };
+    },
+  };
+  const r = await runAgent({ provider, tools, system: 's', userInput: 'corrige a planilha', maxSteps: 2 });
+  assert.equal(closings, 2);
+  assert.equal(r.text, 'Corrigi janeiro. Falta fevereiro.');
+  assert.doesNotMatch(JSON.stringify(r.messages), /não trouxe resposta em texto/);
+});
+
+test('closing with text beside the tool call: that text is the reply when the second call brings none', async () => {
+  const second = {
+    'another call': () => neverEndingProvider.complete({}),
+    'no credit': async () => ({ creditStop: 'insufficient_credits', text: 'Sem saldo.', unavailable: true }),
+    failure: async () => { throw Error('Synthetic failure'); },
+  };
+  for (const [name, answer] of Object.entries({ ...second, text: async () => ({ stop: 'end', text: 'Falta fevereiro.' }) })) {
+    let closings = 0;
+    const provider = {
+      name: 'offline',
+      complete: async (req) => {
+        const call = await neverEndingProvider.complete(req);
+        if (req.tools?.length) return call;
+        return closings++ === 0 ? { ...call, text: 'Corrigi janeiro.' } : answer();
+      },
+    };
+    const r = await runAgent({ provider, tools, system: 's', userInput: 'corrige a planilha', maxSteps: 2 });
+    assert.equal(closings, 2, name);
+    assert.equal(r.termination, 'step_limit', name);
+    assert.equal(r.text, name in second ? 'Corrigi janeiro.' : 'Falta fevereiro.', name);
+  }
 });

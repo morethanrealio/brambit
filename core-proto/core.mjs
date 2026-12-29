@@ -137,6 +137,9 @@ function buildStateNote(turnLog, motivo) {
     + `releia o estado atual (ler_arquivo_do_app / listar) antes de qualquer reescrita.`;
 }
 
+const CLOSING_RETRY_NOTE = '[Estado interno, não é a pessoa falando] A sua última saída não trouxe resposta em texto. As ferramentas acabaram neste turno: '
+  + 'nenhuma chamada nova foi nem será executada. Escreva agora, em texto corrido, a resposta final: o que já foi feito ou encontrado e o que ficou faltando.';
+
 const callSig = callSignature;
 
 function pruneTurnBlobs(messages, turnStart, providerName, consumedUpTo = Infinity, retainedToolResult = null) {
@@ -261,9 +264,10 @@ export class ToolRegistry {
  *           transformToolResult?:((call:object,out:unknown)=>unknown)|null,
  *           pollNewUserMsg?:(()=>Promise<{text:string}|null>)|null,
  *           allowCreditFailover?:boolean, ceilingRetry?:boolean,
- *           offerContinue?:boolean }} opts
+ *           offerContinue?:boolean,
+ *           messagesForModel?:((messages:object[])=>object[])|null }} opts
  */
-export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false, offerContinue = true }) {
+export async function runAgent({ provider, tools, system, userInput, images, history = [], maxSteps = 12, onEvent = () => {}, pollNewUserMsg = null, transformToolResult = null, initialToolLog = [], control = null, salvage = true, allowCreditFailover = false, retainedToolResult = null, promiseClassifier = null, ceilingRetry = false, offerContinue = true, messagesForModel = null }) {
   const userMsg = { role: 'user', content: sanitizeText(userInput) };
   if (images?.length) userMsg.images = images;
   const messages = [...history, userMsg];
@@ -352,7 +356,9 @@ export async function runAgent({ provider, tools, system, userInput, images, his
       system:answerOnly?`${input.system || ''}${ANSWER_ONLY}`:input.system,
       tools:answerOnly?[]:input.tools};
   };
-  const completeProvider = async (input, step) => {
+  const completeProvider = async (request, step) => {
+    // `messagesForModel` dresses a copy for the model; the turn's own messages stay as they are.
+    const input = messagesForModel ? { ...request, messages: messagesForModel(request.messages) } : request;
     let res = await provider.complete(input);
     while (allowCreditFailover && creditFailovers < MAX_CREDIT_FAILOVERS &&
            res?.creditStop === 'credit_reconciliation_required' &&
@@ -663,9 +669,10 @@ export async function runAgent({ provider, tools, system, userInput, images, his
   // When we land here due to END WITHOUT TEXT (truncation at the output cap), the message
   // above doesn't describe what happened; use an honest one about the cut.
   // `offerContinue: false` is for a caller whose reader can't usefully "continue"
-  // a turn (public support: a store's customer asked one thing). The closing
-  // delivers what was found and says plainly what wasn't; with no text the
-  // fallback is empty, so the caller answers with its own message.
+  // a turn (public support: a store's customer asked one thing; a sub-agent:
+  // every call starts from an empty history, so there is nothing to resume).
+  // The closing delivers what was found and says plainly what wasn't; with no
+  // text the fallback is empty, so the caller answers with its own message.
   const FALLBACK_MSG = !offerContinue ? ''
     : emptyEnd ? 'Minha resposta ficou longa e foi cortada no meio. Me diz "continua" que eu retomo daqui.' : proposeSplit ? SPLIT_MSG : CEILING_MSG;
   // State note BEFORE the salvage: goes into messages (and therefore into the
@@ -682,14 +689,34 @@ export async function runAgent({ provider, tools, system, userInput, images, his
   }
   try {
     const closingInstruction = !offerContinue
-      ? 'Deliver what you found. If something the person asked for was not found, say so plainly in ONE short sentence, in the language of the conversation. Never say the reply was big or did not fit, and never ask the person to continue.'
+      ? 'Deliver what you found or did. If something the person asked for was not found or not finished, say so plainly in ONE short sentence, in the language of the conversation. Never say the reply was big or did not fit, and never ask the person to continue.'
       : proposeSplit
       ? 'If the task is unfinished, close with ONE short sentence, in the language of the conversation, proposing to split what is left into smaller parts and asking which smaller part the person wants finished first; do NOT just ask them to say "continue" again, that was already tried and it did not fit.'
       : 'If the task is unfinished, close with ONE short sentence, in the language of the conversation: say that it is big and did not fit in one reply, and that the person only needs to ask you to continue.';
     const wrapSystem = `${system}\n\nATENÇÃO: você já usou todas as suas ferramentas neste turno. NÃO chame mais nenhuma ferramenta. Responda AGORA, de forma completa e útil, com base em tudo que você já levantou até aqui. Se ficou faltando confirmar algum item, entregue o que tem e diga com honestidade o que não deu pra confirmar. NÃO fale de bastidor com o usuário: nada de "limite de passos", "teto do turno", "ferramentas esgotadas", nem de negar que travou/sumiu. ${closingInstruction}`;
-    const res = await completeProvider({ system: wrapSystem, messages, tools: [] }, maxSteps);
-    if (res.usage) usages.push(res.usage);
-    coletarFontes(res);
+    const closeWith = async (input) => {
+      const out = await completeProvider({ system: wrapSystem, messages: input, tools: [] }, maxSteps);
+      if (out.usage) usages.push(out.usage);
+      coletarFontes(out);
+      return out;
+    };
+    let res = await closeWith(messages);
+    // The model sometimes answers this call with one more tool call written as
+    // text: the provider recovers the call, nothing runs, and the person used to
+    // get only the fixed sentence, with nothing about what was done. Ask once
+    // more, for text. The note is not kept in the history. A first answer that
+    // had text beside the call is the reply when the second one brings none.
+    if (!res.creditStop && !protocolCode(res) && (res.toolCalls?.length || !res.text?.trim())) {
+      onEvent({ type: 'salvage_retry', steps: maxSteps });
+      const first = res, spoke = !!first.text?.trim();
+      try { res = await closeWith([...messages, { role: 'user', meta: 'estado', content: CLOSING_RETRY_NOTE }]); }
+      catch (e) {
+        if (!spoke) throw e;
+        onEvent({ type: 'salvage_error', error: String(e?.message ?? e), steps: maxSteps });
+        res = first;
+      }
+      if (spoke && (res.creditStop || protocolCode(res) || !res.text?.trim())) res = first;
+    }
     if (res.creditStop) return finish(res.text,res.creditStop);
     let text = protocolCode(res) ? protocolFallback(turnLog)
       : codingPromise(res.text, tools.defs, codingTurnContext(messages)) ? codingFallback(turnLog)

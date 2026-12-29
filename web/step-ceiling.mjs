@@ -13,12 +13,12 @@
 //   - 2nd consecutive hit: budget is bumped ONCE (capped). If that bumped turn
 //     ALSO hits the ceiling, core.mjs (via `ceilingRetry`) proposes splitting
 //     the work into smaller parts instead of asking to "continue" again.
-//   - 3rd+ consecutive hit: budget goes back to normal (cost stays bounded)
-//     and core.mjs keeps proposing splitting rather than repeating either
-//     message.
-// The streak resets as soon as a turn finishes WITHOUT hitting the ceiling:
-// that turn's assistant message carries no `termination`, so the next ceiling
-// encountered in the conversation starts the streak over from step 1.
+//   - After the split proposal: what the person sends next is the part they
+//     chose, so it counts as a new request and starts over from step 1. It used
+//     to run on the normal budget and still ask for "the first part", right
+//     after the person had sent it.
+// The streak also resets as soon as a turn finishes WITHOUT hitting the ceiling:
+// that turn's assistant message carries no `termination`.
 //
 // State rides on the persisted assistant message, the same pattern server.mjs
 // already uses for `inventoryCalculation`/`selo.meta`: no new table, no new
@@ -46,15 +46,15 @@ function lastAssistantMessage(history) {
 //     on the SAME assistant message object server.mjs is about to persist
 export function ceilingBudgetForTurn(baseHistory, baseMaxSteps) {
   const prev = lastAssistantMessage(baseHistory);
-  const prevHitCeiling = prev?.termination === CEILING_REASON;
-  const alreadyEscalated = prevHitCeiling && prev.stepCeilingEscalated === true;
+  // An escalated ceiling already proposed splitting: this message is the answer to it.
+  const bump = prev?.termination === CEILING_REASON && prev.stepCeilingEscalated !== true;
   return {
-    maxSteps: prevHitCeiling && !alreadyEscalated ? Math.min(baseMaxSteps * BUMP_FACTOR, BUMP_CAP) : baseMaxSteps,
-    ceilingRetry: prevHitCeiling,
+    maxSteps: bump ? Math.min(baseMaxSteps * BUMP_FACTOR, BUMP_CAP) : baseMaxSteps,
+    ceilingRetry: bump,
     annotate(message, termination) {
       if (termination !== CEILING_REASON) return; // turn closed fine: the streak resets on its own
       message.termination = CEILING_REASON;
-      if (prevHitCeiling) message.stepCeilingEscalated = true; // sticky: the one bump is spent either way
+      if (bump) message.stepCeilingEscalated = true; // the one bump of this streak is spent
     },
   };
 }

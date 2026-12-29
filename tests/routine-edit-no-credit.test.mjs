@@ -91,6 +91,17 @@ test('normalizeConfirmationArgs binds the id and an expected snapshot', async ()
   assert.ok(norm.args.expected, 'carries a confirmation snapshot');
 });
 
+test('a new task text only goes through once the current one was read, and again if it changed meanwhile', async () => {
+  const row = { ...ROUTINE, prompt: 'Summarize the day. Never show phone numbers.' };
+  const { tool } = harness(row);
+  const edit = { titulo: 'resumo', o_que_fazer: 'Summarize the day in one line.' };
+  assert.match((await tool.normalizeConfirmationArgs(edit)).erro, /Never show phone numbers\./);
+  assert.equal((await tool.normalizeConfirmationArgs(edit)).args.o_que_fazer, edit.o_que_fazer);
+  row.prompt = 'Summarize the day. Skip the weather.';
+  assert.match((await tool.normalizeConfirmationArgs(edit)).erro, /Skip the weather\./);
+  assert.ok((await tool.normalizeConfirmationArgs({ titulo: 'resumo', hora: 9 })).args, 'a change that keeps the text is never held');
+});
+
 test('preflight refuses an invalid hour before any card', async () => {
   const { tool } = harness(ROUTINE);
   const pf = await tool.preflight({ titulo: 'resumo', hora: 99 });

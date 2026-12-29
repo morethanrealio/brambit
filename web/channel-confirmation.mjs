@@ -95,6 +95,20 @@ export function createReactionConfirmationHandler({ channel, getThread, withThre
   };
 }
 
+// A held WhatsApp delivery that is dropped was never read, but its cards were
+// already moved into the chat: a later "yes" could approve one the person never
+// saw. Closes them, except the ones a delivery that does go out also shows.
+export function createUnseenCardWithdrawal({ store, getOrCreateThreadByTitle }) {
+  return async (row, kept = []) => {
+    if (!row.agent_id || !row.user_id) return;
+    const thread = await getOrCreateThreadByTitle({ agentId: row.agent_id, userId: row.user_id, title: 'WhatsApp' });
+    const scope = { userId: row.user_id, agentId: row.agent_id, threadId: thread.id };
+    const pending = (await store.list(scope)).filter(r => r.state === 'pending');
+    const shown = new Set(kept.flatMap(text => confirmationTargetsInMessage(pending, text)));
+    for (const id of confirmationTargetsInMessage(pending, row.body)) if (!shown.has(id)) await store.close(scope, id, 'superseded');
+  };
+}
+
 // A routine runs in its own conversation, but the person answers its card in
 // the chat the routine was delivered to. Without this the card stayed behind:
 // a reply, a 👍 on the delivered message or a plain "yes" in the chat could not

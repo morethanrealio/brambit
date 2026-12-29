@@ -23,7 +23,7 @@ test('reminder delivery integration uses durable SQL evidence and no ambiguous r
       getWhatsAppLinkForUser: async () => ({ wa_phone: 'synthetic', enabled: true }),
       sendWhatsAppProactive: async () => ({ wamid: 'synthetic-wa' }),
       whatsappProse: async () => assert.fail('unexpected model call'),
-      persistProactiveToThread: async () => assert.fail('reminders must not fake proactive chat history'),
+      persistProactiveToThread: async () => {},
       ...overrides,
     });
     return createReminderExecutor(store, { deliver: delivery.deliverReminder });

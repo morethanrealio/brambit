@@ -14,6 +14,7 @@ import { confirmationFingerprint } from './confirmation-store.mjs';
 import { routineConfirmationSnapshot } from './confirmation-bindings.mjs';
 import { createStopRoutineTool } from './routine-stop.mjs';
 import { createNoCreditEditRoutineTool } from './routine-edit-no-credit.mjs';
+import { routineEditTarget } from './routine-edit-target.mjs';
 import { createRoutineSelect } from './routine-select.mjs';
 import { routineManagementIntent, routineManagementSystemNote } from './routine-credit-turn.mjs';
 import { presentPendingCards } from './pending-action-claims.mjs';
@@ -21,7 +22,8 @@ import { createScheduledDelivery } from './scheduled-delivery.mjs';
 import { createWhatsAppHeldDelivery, isListishText } from './whatsapp-held-delivery.mjs';
 import { createReminderExecutor } from './reminder-execution.mjs';
 import { reminderHistoryText } from './reminder-history.mjs';
-import { withConfirmationReceipt, createReactionConfirmationHandler, createRoutineConfirmationHandoff, chatButtonOptions, chatReply } from './channel-confirmation.mjs';
+import { noteDeliveredReminders } from './reminder-reply-note.mjs';
+import { withConfirmationReceipt, createReactionConfirmationHandler, createRoutineConfirmationHandoff, createUnseenCardWithdrawal, chatButtonOptions, chatReply } from './channel-confirmation.mjs';
 import { settleConfirmedTurn } from './confirmation-continuation.mjs';
 import { voiceReplyDelivered, markVoiceInput, voiceInputForDisplay } from './voice-input.mjs';
 import { createConfirmationSession, withConfirmationSession, currentConfirmationSession } from './confirmation-session.mjs';
@@ -101,11 +103,12 @@ import { makeDeepSeekFlash, DEEPSEEK_AGENT_MODEL } from '../core-proto/deepseek/
 import { withDeepSeek, selectedDeepSeek, isDeepSeekTurn } from '../core-proto/deepseek/scope.mjs';
 import { GEMINI_COMPARISON_ID, GEMINI_COMPARISON_MODEL, withGeminiComparison, isGeminiComparison } from '../core-proto/deepseek/comparison.mjs';
 import { actionResult, routineActionFailure, renderCompletedActions, createActionJournal, ACTION_EVIDENCE_POLICY } from './action-evidence.mjs';
+import { recordWhatWasSaid } from './unkept-record.mjs';
 import { HEALTH_GUARDRAIL } from './health-guardrail.mjs';
 import { createInventoryCalculationSession } from './inventory-calculation.mjs';
 import { ceilingBudgetForTurn } from './step-ceiling.mjs';
 import { explicitPermanentMemoryIntent } from './explicit-user-intent.mjs';
-import { jevEnabled, jevCodingControl, jevAppEmergency, jevAppFocus, jevPermanentMemory, jevFreshCheckClaim, jevCodingPromise } from './jev.mjs';
+import { jevEnabled, jevCodingControl, jevAppEmergency, jevAppFocus, jevPermanentMemory, jevFreshCheckClaim, jevCodingPromise, jevRoutineSilence } from './jev.mjs';
 import { routineExecutionInfo, routineExecutionText, routineChannelText } from './routine-execution.mjs';
 import { standaloneRefusal, refusalAcknowledgement, enforceFreshCheckClaims, judgeFreshCheckClaim, enforceRoutineEmailContract } from './turn-claim-guard.mjs';
 import { checkGrounding, groundingRetryPrompt, applyGroundingFallback } from './grounding-guard.mjs';
@@ -138,8 +141,8 @@ import { imageHistoryMarkers, boundedImageCaption, readContextImage } from './im
 import { executeFlightMonitor, normalizeFlightMonitor } from './flight-monitor.mjs';
 import { previousFlightObservation, recordFlightObservation } from './db.mjs';
 import { channelThreadTitle, channelMessagesSinceLastRun, routineChannelFeedbackBlock } from './routine-feedback.mjs';
-import { activeAdjustments, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools, ROUTINE_ADJUSTMENT_TOOLS, registerRoutineAdjustmentRoutes } from './routine-adjustments.mjs';
-import { routineExecutionFrame, routineFinalText, routineCutResult, routineReminderDeliveryConflict, routineVarietyBlock, ROUTINE_REMINDER_CONFLICT, ROUTINE_NO_NEWS } from './routine-delivery.mjs';
+import { activeAdjustments, routineHasOwnControl, routineAdjustmentsBlock, routineAdjustmentsListing, createRoutineAdjustmentTools, ROUTINE_ADJUSTMENT_TOOLS, registerRoutineAdjustmentRoutes } from './routine-adjustments.mjs';
+import { routineExecutionFrame, judgeRoutineSilence, routineFinalText, routineCutResult, routineReminderDeliveryConflict, routineVarietyBlock, ROUTINE_REMINDER_CONFLICT, ROUTINE_NO_NEWS } from './routine-delivery.mjs';
 import { generateMessageDraft } from './message-draft.mjs';
 import { EMAIL_PAGINATION_RULE, trackEmailPagination } from './email-pagination.mjs';
 import { createEmailResearchSession } from './email-research-session.mjs';
@@ -747,7 +750,7 @@ async function runResearchSubagent({ objetivo, formato, onUsage, language, searc
     ? `Research goal: ${objetivo}\n\nDesired answer format: ${formato}`
     : `Research goal: ${objetivo}`;
   const { text, usages } = await runAgent({
-    provider, tools: sub, system: comIdioma(SUBAGENT_SYSTEM, language), userInput, history: [], maxSteps: 10,
+    provider, tools: sub, system: comIdioma(SUBAGENT_SYSTEM, language), userInput, history: [], maxSteps: 10, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   // Each sub-agent model call is billed as kind='subagent' (same credit
@@ -805,7 +808,7 @@ async function runGoogleSubagent({ objetivo, formato, readTools, nowContext, onU
   try {
     const { text, usages, messages } = await runAgent({
       provider, tools: sub, system: comIdioma(GOOGLE_SUBAGENT_SYSTEM + '\n' + EMAIL_RESEARCH_CONTRACT, language),
-      userInput: partes.join('\n\n'), history: [], maxSteps: 10,
+      userInput: partes.join('\n\n'), history: [], maxSteps: 10, offerContinue: false,
       onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
     });
     pagination.observeRetainedResults(messages);
@@ -850,7 +853,7 @@ async function runConnectorSubagent({ objetivo, formato, readTools, system, fall
   try {
     const { text, usages, messages } = await runAgent({
       provider, tools: sub, system: system + '\n' + EMAIL_RESEARCH_CONTRACT,
-      userInput: partes.join('\n\n'), history: [], maxSteps: 10,
+      userInput: partes.join('\n\n'), history: [], maxSteps: 10, offerContinue: false,
       onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
     });
     pagination.observeRetainedResults(messages);
@@ -896,7 +899,7 @@ async function runSpreadsheetSubagent({ objetivo, formato, userId, sheets, onUsa
   if (formato) partes.push(`Desired answer format: ${formato}`);
   const { text, usages } = await runAgent({
     provider, tools: sub, system: comIdioma(SPREADSHEET_SUBAGENT_SYSTEM, language),
-    userInput: partes.join('\n\n'), history: [], maxSteps: 14,
+    userInput: partes.join('\n\n'), history: [], maxSteps: 14, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   if (onUsage) for (const u of (usages || [])) onUsage({ usage: u, kind: 'subagent' });
@@ -923,11 +926,11 @@ async function runSheetEditorSubagent({ objetivo, path, filename, sheets, rows, 
   ];
   const { text, usages } = await runAgent({
     provider, tools: sub, system: comIdioma(SHEET_EDITOR_SYSTEM, language),
-    userInput: partes.join('\n\n'), history: [], maxSteps: 16,
+    userInput: partes.join('\n\n'), history: [], maxSteps: 16, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   if (onUsage) for (const u of (usages || [])) onUsage({ usage: u, kind: 'subagent' });
-  return text || 'Editei a planilha, mas não consegui resumir a mudança.';
+  return text || 'A edição parou sem resumo: não há confirmação do que mudou nem de que ficou completa.';
 }
 
 // Config of the connector domains that enter the swarm (read -> sub-agent).
@@ -1147,6 +1150,7 @@ import { mcpConnect, mcpListTools } from './mcp.mjs';
 import { assertUrlPublica } from './net-guard.mjs';
 import { canvaTools } from './canva.mjs';
 import { compactIfNeeded, summaryForPrompt } from './memory.mjs';
+import { messageClock } from './message-clock.mjs';
 import { crossChannelDigest, conversationsOverviewForPrompt } from './conversations-overview.mjs';
 import { wikiTools, wikiContext, updateUserProfile } from './wiki.mjs';
 import { pruneWikiPageVersions } from './db.mjs';
@@ -2666,7 +2670,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
       history, summary: thread.summary || '', userMsg: message, assistantMsg: reply, title,
       attachments: anexoSelo ? [anexoSelo] : [],
     });
-    return { text: reply, attachments: anexoSelo ? [anexoSelo] : [] };
+    return { text: reply, attachments: anexoSelo ? [anexoSelo] : [], noContent: true };
   }
   // Curation opt-in: missing table/uncertain delivery blocks research spend.
   let curationHistory = null;
@@ -3868,7 +3872,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   registry.add({
     name: 'listar_rotinas',
     readOnly: true,
-    description: `Lists the user's recurring routines (the scheduled automatic tasks they have set up). A routine's channel is a delivery made BY THE ${marca().nome.toUpperCase()} PLATFORM: the email channel never uses the user's Gmail, never depends on the configurar_envio_email permission and never creates a draft. Use it when they ask "quais rotinas eu tenho", "o que você faz sozinho todo dia", or before cancelling/adjusting/running one. Each line comes with a CODE (#xxxx): it is an internal identifier, for YOU to use in cancelar_rotina/editar_rotina/executar_rotina_agora. Do NOT show the code to the owner when listing their routines (it is noise); only expose it if they have two similar routines and need to choose which one.`,
+    description: `Lists the user's recurring routines (the scheduled automatic tasks they have set up). A routine's channel is a delivery made BY THE ${marca().nome.toUpperCase()} PLATFORM: the email channel never uses the user's Gmail, never depends on the configurar_envio_email permission and never creates a draft. Use it when they ask "quais rotinas eu tenho", "o que você faz sozinho todo dia", or before cancelling/adjusting/running one. "Pedido completo" is the whole task text of the routine, for YOU: when the owner only wants to know which routines they have, say in a few words what each one does. Each line comes with a CODE (#xxxx): it is an internal identifier, for YOU to use in cancelar_rotina/editar_rotina/executar_rotina_agora. Do NOT show the code to the owner when listing their routines (it is noise); only expose it if they have two similar routines and need to choose which one.`,
     parameters: { type: 'object', properties: {} },
     run: async () => {
       const rows = await listRoutinesForUser(userId);
@@ -3878,7 +3882,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         // asks "where does this routine notify me?" and the real state stays invisible.
         const info = routineExecutionInfo(r);
         const tentativa = info ? ` Última tentativa — ${routineExecutionText(r)}${['failed','partial','uncertain','interrupted'].includes(info.status) ? ' Confira o conteúdo e o estado de entrega antes de repetir.' : ''}` : '';
-        return `• #${routineCode(r, rows)} ${r.enabled === false ? '(pausada) ' : ''}"${r.title}" — ${routineCadence(r)}. ${routineChannelText(r)}.${tentativa} ${String(r.prompt || '').slice(0, 120)}${r.config?.curation?'\nCritérios atuais (para editar sem perder preferências): '+JSON.stringify(editableCuration(r.config.curation))+'\nPedido completo: '+r.prompt:''}${r.config?.email_search?'\nBusca de e-mail (a plataforma executa; edite via busca_email): '+describeEmailSearch(r.config.email_search)+' Parâmetros: '+JSON.stringify(editableEmailSearch(r.config.email_search)):''}${routineAdjustmentsListing(r)}`;
+        return `• #${routineCode(r, rows)} ${r.enabled === false ? '(pausada) ' : ''}"${r.title}" — ${routineCadence(r)}. ${routineChannelText(r)}.${tentativa}\nPedido completo: ${r.prompt || ''}${r.config?.curation?'\nCritérios atuais (para editar sem perder preferências): '+JSON.stringify(editableCuration(r.config.curation)):''}${r.config?.email_search?'\nBusca de e-mail (a plataforma executa; edite via busca_email): '+describeEmailSearch(r.config.email_search)+' Parâmetros: '+JSON.stringify(editableEmailSearch(r.config.email_search)):''}${routineAdjustmentsListing(r)}`;
       });
       return `Rotinas configuradas:\n${lines.join('\n')}`;
     },
@@ -3992,7 +3996,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         titulo: { type: 'string', description: 'Title (or part of it) of the routine that exists TODAY, to locate which one to change.' },
         id: { type: 'string', description: 'OPTIONAL. Routine code (the #xxxx from listar_rotinas). Use it when two routines have the same or similar titles: it is what identifies it without ambiguity.' },
         novo_titulo: { type: 'string', description: 'OPTIONAL. New name of the routine, if renaming.' },
-        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). Pass it if the owner wants to change the content or the format (e.g.: adapt the summary for WhatsApp). Write it STARTING WITH THE TASK\'S VERB, never with the cadence ("Monte o cardápio ..." and not "Toda sexta às 10h, envie ..."): the cadence lives in the hora/dias fields, and repeating it in the text turns the run into a setup confirmation instead of work done.' },
+        o_que_fazer: { type: 'string', description: 'OPTIONAL. New instruction (what the routine does / in which format). Pass it if the owner wants to change the content or the format (e.g.: adapt the summary for WhatsApp). It replaces the WHOLE text: keep every rule the owner did not ask to change. Write it STARTING WITH THE TASK\'S VERB, never with the cadence ("Monte o cardápio ..." and not "Toda sexta às 10h, envie ..."): the cadence lives in the hora/dias fields, and repeating it in the text turns the run into a setup confirmation instead of work done.' },
         hora: { type: 'integer', minimum: 0, maximum: 23, description: 'OPTIONAL. New hour (0–23, local time). Without `minuto`, it becomes the top of the hour.' },
         minuto: { type: 'integer', minimum: 0, maximum: 59, description: 'OPTIONAL. Minute of the new time: "22h30" → hora 22 + minuto 30. On its own, it keeps the current hour.' },
         dias: { type: 'string', enum: ['daily', 'weekdays', 'weekends'], description: 'OPTIONAL. New block cadence: daily, weekdays (Mon–Fri) or weekends (Sat–Sun). For a specific day use dias_da_semana.' },
@@ -4009,11 +4013,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     // deliberately by key list: `ativa:false` can never carry along
     // a change of time, prompt, channel, title or criteria.
     runWithoutConfirmation: isPauseOnlyRoutineChange,
-    normalizeConfirmationArgs: async (args = {}) => {
-      const sel = resolveRoutine(await listRoutinesForUser(userId), {id:args.id,titulo:args.titulo,verbo:'alterar',tool:'editar_rotina'});
-      if (sel.err) return {erro:sel.err};
-      return {args:{...args,id:sel.row.id,expected:routineConfirmationSnapshot(sel.row)}};
-    },
+    normalizeConfirmationArgs: routineEditTarget(async (args) => resolveRoutine(await listRoutinesForUser(userId), { id: args.id, titulo: args.titulo, verbo: 'alterar', tool: 'editar_rotina' })),
     // Before the card: actually finds the routine (read) and refuses an invalid
     // argument. Without this the owner would confirm "change routine X" with a title that
     // doesn't exist (or is ambiguous), and only afterward would the refusal come, disguised as a ✅.
@@ -5857,7 +5857,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
         if (!objetivo || !String(objetivo).trim()) return 'ERRO: objetivo vazio.';
         // Per-turn guard (2026-09-28 case): the search cap is for the whole
         // turn; once hit, no more sub-agents spin up.
-        if (searchBudget.exhausted) return SEARCH_LIMIT_MSG(searchBudget.max);
+        if (searchBudget.exhausted) return SEARCH_LIMIT_MSG;
         try {
           // The list at the end shows the main model where each [n] came from.
           const resumo = await runResearchSubagent({ objetivo, formato, onToolOutput: saidaDeSubagente, onUsage: (e) => mediaUsages.push(e), language: userLang, searchBudget, fontes: fontesDoTurno });
@@ -6113,11 +6113,9 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   // this way the system+tools prefix stays byte-identical across turns and Together
   // reuses the cache (the per-minute timestamp in the system was breaking the cache). Does NOT persist in the history.
   const textoDoDono = kind === 'routine' ? '' : message;
-  const agora = new Date().toLocaleString(userLang || 'pt-BR', {
-    timeZone: userTz, dateStyle: 'full', timeStyle: 'short',
-  });
+  const clock = messageClock({ timeZone: userTz, locale: userLang });
   const tzLabel = userTz === 'America/Sao_Paulo' ? 'São Paulo time' : `time zone ${userTz}`;
-  const nowLine = `(System context: it is now ${agora}, ${tzLabel}. Use it to interpret "today", "tomorrow", "this week". When creating calendar events, use this time zone (${userTz}) and the user's local wall-clock time, without embedding an offset in the ISO string. If it becomes clear that the user is in ANOTHER time zone (e.g. they mention a trip, or a meeting/time in another city/country), call the definir_meu_fuso tool with the correct IANA time zone as soon as you notice, so that this "now" stays consistent and past events are not treated as future ones; in criar_lembrete, also pass the fuso parameter in that case.)`
+  const nowLine = `(System context: it is now ${clock.now}, ${tzLabel}. Use it to interpret "today", "tomorrow", "this week". When creating calendar events, use this time zone (${userTz}) and the user's local wall-clock time, without embedding an offset in the ISO string. If it becomes clear that the user is in ANOTHER time zone (e.g. they mention a trip, or a meeting/time in another city/country), call the definir_meu_fuso tool with the correct IANA time zone as soon as you notice, so that this "now" stays consistent and past events are not treated as future ones; in criar_lembrete, also pass the fuso parameter in that case.)`
     // Language reminder on every turn, near the message (see lembreteDeIdioma and idiomaEscrito).
     + (lembreteDeIdioma(userLang, textoDoDono) ? `\n${lembreteDeIdioma(userLang, textoDoDono)}` : '');
   // Fix#3: the volatile blocks (profile/wiki, summary, overview, inbox) go at the END of the
@@ -6152,7 +6150,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const routineOwnControl = curationHistory !== null || !!opts.emailSearch || !!opts.flightMonitor;
   const routineFrame = routineExecutionFrame({ kind, title: routineTitle, channel: routineChannel })
     + (curationHistory !== null ? '\n\n' + curationPrompt(opts.curationConfig,curationHistory) : '')
-    + (emailSearchBlock ? '\n\n' + emailSearchBlock : '') + routineVarietyBlock(baseHistory, { kind, ownControl: routineOwnControl }) + routineAdjustmentsBlock(activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }), { kind, ownControl: routineOwnControl })
+    + (emailSearchBlock ? '\n\n' + emailSearchBlock : '') + routineVarietyBlock(baseHistory, { kind, ownControl: routineOwnControl }) + routineAdjustmentsBlock(activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }), { kind, ownControl: routineHasOwnControl(opts.routineConfig) })
     + (kind !== 'routine' || semDono || routineOwnControl ? '' : routineChannelFeedbackBlock(await channelMessagesSinceLastRun({ agentId: agent.id, userId, channel: routineChannel, title: routineTitle, routineThreadId: thread.id }), { kind, channel: routineChannel, timeZone: userTz }));
   const discoveryFrame = discovery.context
     ? `${discovery.context}\n\nMENSAGEM HUMANA ATUAL, PEDIDO PRIORITÁRIO (não é um check-in nem uma pendência antiga):\n`
@@ -6162,7 +6160,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     enabled:!noTools && !ephemeral && agentCategory !== 'grupo' && !['routine','onboard'].includes(kind) && !opts.confirmationRestore,
   });
   if (inventoryCalculation.enabled) registry.add(inventoryCalculation.tool);
-  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
+  const userInputForModel = `${discoveryFrame}${routineFrame ? routineFrame + '\n\n' : ''}${userInput}\n\n${nowLine}${opts.turnNote ? '\n\n' + opts.turnNote : ''}${kind === 'routine' || ephemeral || noTools ? '' : await noteDeliveredReminders(registry, { userId, agentId: agent.id, threadId: thread.id, timeZone: userTz, history: baseHistory, message: savedUserMsg })}${confirmFailureNote ? '\n\n' + confirmFailureNote : ''}${tail ? '\n\n' + tail : ''}${inventoryCalculation.promptBlock()}`;
   // noTools: generates text ONLY, with NO tool available to the model. Shielding for
   // flows that only draft (e.g. broadcast preview): even if the prompt says
   // "send it now", the model has no way to call enviar_mensagem/email/etc. Nothing
@@ -6290,6 +6288,13 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const diag = pecas.diagnosticoDosFiltros?.({ userId, agentId: agent.id, threadId: thread.id, origem: kind === 'routine' ? 'rotina' : 'chat', toolCounts, saidas: groundingPool, estado: () => ({ buscaNativa }) }) ?? { removidas: [], corte() {} };
   searchCoverage.observeEmailGuard((a, d) => diag.corte('email_cobertura', a, d));
   actionJournal.observeDroppedClaims((frase, familia) => diag.removidas.push({ frase, familia })).observeHiddenAttempts((a, d, extra) => diag.corte('hidden_attempt', a, d, extra));
+  const turnToolResult = (call, out) => {
+    curationEvidence?.observe(call,out);
+    const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
+    const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
+    coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
+    return r;
+  };
   let approvedResult=null;
   if(approvedAppContinuation){
     approvedResult=activeRegistry.map?.has('construir_app')?await activeRegistry.run('construir_app',approvedAppContinuation):{ok:false,error:'A política atual não permite executar esta tarefa.'};
@@ -6308,14 +6313,8 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     allowCreditFailover: usePrimaryLLM && primaryIsTogetherFlash() && !forcedProvider && !isDeepSeekTurn() && !isGeminiComparison(),
     system: systemFor(agent, { tools: activeRegistry.defs, mediaLibrary, subdomain, project: activeProject, appsManual, language: userLang }) + ACTION_EVIDENCE_POLICY,
     control:{beforeAnswer:()=>inventoryCalculation.beforeAnswer(),afterTool:({call,out})=>['codar','construir_app'].includes(call.name)&&out?.programming_job?{stop:'coding_job',text:out.text}:undefined},
-    transformToolResult: (call, out) => {
-      curationEvidence?.observe(call,out);
-      const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
-      const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
-      coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
-      return r;
-    },
-    userInput: userInputForModel, images, history: histParaModelo, maxSteps: effectiveMaxSteps, ceilingRetry: stepCeiling.ceilingRetry,
+    transformToolResult: turnToolResult,
+    userInput: userInputForModel, images, history: histParaModelo, messagesForModel: clock.forModel, maxSteps: effectiveMaxSteps, ceilingRetry: stepCeiling.ceilingRetry,
     // Message that arrives mid-turn (today only WhatsApp provides this channel).
     pollNewUserMsg: async () => appPendingInputs.shift() || await pollNewUserMsgAtSafeBoundary?.(),
     onEvent: (ev) => {
@@ -6415,13 +6414,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
             userInput: groundingRetryPrompt(groundingFindings, idiomaResposta),
             history: messages, maxSteps: 4,
             retainedToolResult: curationEvidence ? retainedCurationToolResult : null,
-            transformToolResult: (call, out) => {
-              curationEvidence?.observe(call,out);
-              const r = actionJournal.toolResult(call, appBuildJournal.toolResult(call, out));
-              const resumo = FERRAMENTAS_DE_SUBAGENTE.has(call.name);
-              coletarGrounding(out, resumo); if (r !== out) coletarGrounding(r, resumo);
-              return r;
-            },
+            transformToolResult: turnToolResult,
             onEvent: (ev) => { if (ev?.type === 'tool_call' && ev.name) toolCounts[ev.name] = (toolCounts[ev.name] || 0) + 1; },
           });
         } catch (e) { console.error('[freio_fundamentacao] repasse falhou:', e?.message ?? e); }
@@ -6491,10 +6484,9 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     console.log(`[email_review] thread=${thread.id} status=${reviewed.status}`);
     if (reviewed.usage) usages.push(reviewed.usage);
   }
-  // Safety net: never let raw tool-call markup or a secret leak
-  // to the user/history (the provider's parser already tries to, this is the last filter).
-  // The citation-marker cleanup only kicks in if the turn called a tool that
-  // returns a source list. Without that, a "[1]" in the text is from the assistant or the owner.
+  // Safety net: never let raw tool-call markup or a secret leak to the user/history (the provider's
+  // parser already tries to, this is the last filter). The citation-marker cleanup only kicks in if the turn
+  // called a tool that returns a source list. Without that, a "[1]" in the text is from the assistant or the owner.
   text = sanitizeAssistantText(text, {
     comFontes: buscaNativa || Object.keys(toolCounts).some((n) => TOOLS_COM_FONTES.has(n)),
     fontes: fontesDoTurno, language: idiomaResposta, keep: ownerAppPasswords(messages, { kind, agentCategory }),
@@ -6504,6 +6496,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const diagAntesJev = text;
   text = await judgeFreshCheckClaim(text, { toolCounts, platformChecks, language:idiomaResposta, judge: jevEnabled() ? jevFreshCheckClaim : null });
   diag.corte('conferi_agora', diagAntesJev, text, { via: 'jev' });
+  text = await judgeRoutineSilence(text, { kind, channel: routineChannel, ownControl: routineOwnControl, task: [message, ...activeAdjustments(opts.routineConfig, { timeZone: opts.routineTz }).map((a) => a.text)].join('\n'), ...routineCheck, judge: jevEnabled() ? jevRoutineSilence : null });
   const routineFinal = routineFinalText(text, { kind, ...routineCheck, language: idiomaResposta });
   // Preserves the origin of the emptiness: memory receipts must not revive
   // only the silence requested by this validated protocol. Ordinary emptiness is distinct.
@@ -6547,7 +6540,11 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   const pendingCards = confirmationSession && presentPendingCards(text, confirmationSession, { journal: actionJournal.entries, toolCounts });
   if (pendingCards) { diag.corte('acao_pendente', text, pendingCards.text); text = pendingCards.text; }
   const deterministicConfirmation = confirmationSession ? pendingCards.card : peekPending(thread.id)?.confirmationText;
-  const diagAntesJournal = text;
+  // "Anotei" with nothing recorded: it is recorded now, before the journal checks the sentence.
+  const diagAntesJournal = text, unkept = termination === 'completed' && !curationResult ? actionJournal.unproven(text, { authenticatedEmailSources:searchCoverage.emailSourceLinks() }) : [];
+  if (unkept.length) messages = await recordWhatWasSaid(unkept, { provider, tools:guardedRegistry, messages, messagesForModel:clock.forModel, transformToolResult:turnToolResult,
+    system: systemFor(agent, { tools: activeRegistry.defs, mediaLibrary, subdomain, project: activeProject, appsManual, language: userLang }) + ACTION_EVIDENCE_POLICY,
+    usages, countTools:bumpToolCalls, settle:actionJournal.settle, where:`thread=${thread.id} agent=${agent.id}` });
   text = actionJournal.finish(text, { termination, authenticatedEmailSources:searchCoverage.emailSourceLinks(), suppressRoutineMemoryReceipts: routineNoNews, proposalShown: Boolean(deterministicConfirmation) });
   if (diag.removidas.length) diag.corte('ja_fiz_sem_prova', diagAntesJournal, text, { removidas: diag.removidas, recibos: actionJournal.entries });
   text = appBuildJournal.finish(text, { proposalShown: Boolean(deterministicConfirmation) });
@@ -6609,6 +6606,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   // on EVERY following turn of the thread, until compaction. This turn's model already
   // saw the full version — what persists is what needs to be remembered.
   for (const mm of messages) if (mm.meta === 'interject' && mm.raw) { mm.content = mm.raw; delete mm.raw; }
+  messages = clock.stamp(messages, histParaModelo.length);
   // Persists the usage/cost of each call in the turn (one line per call).
   await recordUsages(usages, { userId, agentId: agent.id, threadId: thread.id, turnId, kind });
   if(measurement)await taskMetrics.observe({...measurement,version:1,updatedAt:Date.now(),finishedAt:Date.now(),
@@ -6661,7 +6659,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
   if (ephemeral) return { text, attachments, deviceAction };
   const compactUsages = [];
   const { history, summary, compacted, droppedTurns, leanedTok } = await compactIfNeeded({
-    messages, prevSummary: thread.summary || '', onUsage: (u) => compactUsages.push(u),
+    messages, prevSummary: thread.summary || '', onUsage: (u) => compactUsages.push(u), clock,
   });
   // The compaction summary call enters the ledger like the others, with its own
   // kind: without that it was real spend that showed up in no row.
@@ -6750,13 +6748,13 @@ const telegramMgr = createTelegramManager({
 // WhatsApp channel: single shared number (WABA Cloud API). Passive webhook,
 // routes by phone -> user, active agent switchable via @name/menu. Each
 // agent uses one fixed "WhatsApp" thread (isolated history; shared user memory).
-const heldWhatsApp = createWhatsAppHeldDelivery(pool, { persist: (row, text) => persistProactiveToThread({ channel: 'whatsapp', ...row }, text) });
+const heldWhatsApp = createWhatsAppHeldDelivery(pool, { persist: (row, text) => persistProactiveToThread({ channel: 'whatsapp', ...row }, text), withdrawCards: createUnseenCardWithdrawal({ store: confirmationStore, getOrCreateThreadByTitle }) });
 const waHandler = createWhatsAppHandler({
   inbox:waInbox, heldDelivery: heldWhatsApp, avisoCanal: avisoCanal('WhatsApp'), publico: guestContacts.whatsapp,
   runConversation: async (agent, userId, message, images, files, extra = {}) => {
     const thread = await getOrCreateThreadByTitle({ agentId: agent.id, userId, title: 'WhatsApp' });
     // pollNewUserMsg = channel for the message that arrives mid-turn (see whatsapp.mjs).
-    return withConfirmationReceipt(thread.id, await runConversationInThread(agent, thread, userId, message, { kind: 'whatsapp', images, files, pollNewUserMsg: extra.pollNewUserMsg || null, confirmationTarget: extra.confirmationTarget, confirmationInputId:extra.confirmationInputId }));
+    return withConfirmationReceipt(thread.id, await runConversationInThread(agent, thread, userId, message, { kind: 'whatsapp', images, files, pollNewUserMsg: extra.pollNewUserMsg || null, confirmationTarget: extra.confirmationTarget, confirmationInputId:extra.confirmationInputId, turnNote:extra.turnNote }));
   },
   // Reaction 👍/👎 on a message: confirms/cancels the thread's pending action WITHOUT text.
   reactionConfirm: createReactionConfirmationHandler({
@@ -6847,7 +6845,7 @@ async function runRoutine(r, { agendada = false } = {}) {
   const thread = await getOrCreateThreadByTitle({
     agentId: agent.id, userId: r.user_id, title: `⏰ ${r.title}`,
   });
-  const emailReport = {}; // what the awaiting-reply search listed in this run
+  const emailReport = {}; // what the awaiting-reply search listed in this run, or that the search failed
   const result = await runConversationInThread(agent, thread, r.user_id, r.prompt, {
     kind:'routine',routineChannel:r.channel,routineTitle:r.title,routineScheduled:agendada,routineConfig:r.config,routineTz:r.tz,
     ...(hasMonitor ? {flightMonitor:monitor,routineId:r.id,routineTimezone:r.tz} : {}),
@@ -6867,7 +6865,7 @@ async function runRoutine(r, { agendada = false } = {}) {
   };
   return result.templateText !== undefined
     ? {type:'flight-monitor-v1',text:result.text,templateText:result.templateText,...(result.deliver===false?{deliver:false}:{})}
-    : routineCutResult(result.text, result.termination, result.language);
+    : routineCutResult(result.text, result.termination, result.language, { noContent: !!(result.noContent || emailReport.failed) });
 }
 
 // Writes a proactive message (routine/broadcast) into the thread that this
@@ -6895,8 +6893,7 @@ const { deliverRoutine, deliverReminder, deliverToChannel } = createScheduledDel
 });
 const reminderExecutor = createReminderExecutor({
   claim: claimReminder, begin: beginReminderDelivery, finish: finishReminder,
-  deliveryTracking: reminderDeliveryTracking,
-  recoverExpired: recoverReminderDeliveries,
+  deliveryTracking: reminderDeliveryTracking, recoverExpired: recoverReminderDeliveries,
 }, { deliver: deliverReminder });
 
 // Single path for manual sending, shared by the API and the assistant's tool.

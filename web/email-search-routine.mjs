@@ -71,7 +71,7 @@ export function createRoutineEmailSearch({ pool, execute = executeEmailSearch, n
   // success marks the routine's check as completed (there is no tool call to
   // mark it); a failure marks it failed with partial coverage, and the model
   // warns instead of pretending. `ctx.report`, when given, receives what this
-  // run listed, for commit().
+  // run listed, for commit(), or `failed` when the search could not be done.
   async function run(es, ctx) {
     const { userId, routineId, scheduled, tz, language, token, account = '', searchCoverage, routineCheck, platformChecks, report } = ctx;
     try {
@@ -90,6 +90,7 @@ export function createRoutineEmailSearch({ pool, execute = executeEmailSearch, n
       return block;
     } catch (e) {
       routineCheck.failed = true;
+      if (report) report.failed = true;
       searchCoverage.observe(true);
       log.warn(`[rotina busca_email] rotina=${routineId || '?'} FAILED: ${String(e?.message || e).slice(0, 300)}`);
       return emailSearchFailureBlock(es, e);

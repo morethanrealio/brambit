@@ -505,8 +505,9 @@ test('real server pipeline keeps the app card after journals and binds its recei
   const start = serverSource.indexOf('  const pendingCards = confirmationSession');
   const end = serverSource.indexOf('  if (selo)', start);
   assert.ok(start >= 0 && end > start);
-  const finish = new Function('inventoryCalculation', 'thread', 'peekPending', 'appBuildJournal', 'enforceRoutineEmailContract', 'enforceFreshCheckClaims', 'renderCompletedActions', 'withProposalCard', `const diag = {removidas:[], corte(){}}; const confirmationSession = null; const actionJournal = {entries:[], finish:t=>t}; const termination = null; const routineNoNews = false; const searchCoverage = {emailSourceLinks:()=>new Set(), finishEmail:t=>t}; let text = 'Resumo do modelo'; const userLang = 'pt-BR'; const idiomaResposta = userLang; const toolCounts = {}; const platformChecks = new Set(); ${serverSource.slice(start, end)} return text;`);
-  const text = finish(createInventoryCalculationSession({enabled:false}), { id: thread }, peekPending, journal, enforceRoutineEmailContract, enforceFreshCheckClaims, renderCompletedActions, withProposalCard);
+  const AsyncFunction = (async () => {}).constructor;
+  const finish = new AsyncFunction('inventoryCalculation', 'thread', 'peekPending', 'appBuildJournal', 'enforceRoutineEmailContract', 'enforceFreshCheckClaims', 'renderCompletedActions', 'withProposalCard', `const diag = {removidas:[], corte(){}}; const confirmationSession = null; const actionJournal = {entries:[], finish:t=>t}; const termination = null; const curationResult = null; const routineNoNews = false; const searchCoverage = {emailSourceLinks:()=>new Set(), finishEmail:t=>t}; let text = 'Resumo do modelo'; const userLang = 'pt-BR'; const idiomaResposta = userLang; const toolCounts = {}; const platformChecks = new Set(); ${serverSource.slice(start, end)} return text;`);
+  const text = await finish(createInventoryCalculationSession({enabled:false}), { id: thread }, peekPending, journal, enforceRoutineEmailContract, enforceFreshCheckClaims, renderCompletedActions, withProposalCard);
   assert.equal(text, `Resumo do modelo\n\n${card}`);
   const result = withConfirmationReceipt(thread, { text });
   assert.equal(typeof result.onReplySent, 'function');

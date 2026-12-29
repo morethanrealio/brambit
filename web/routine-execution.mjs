@@ -80,7 +80,7 @@ export function createRoutineExecutor(store,{heartbeatMs=30_000,log=console}={})
    job.contentStatus=contentStatus;
    let status='no_output';
    if(typeof body==='string'&&body.trim()){
-    await step('delivering');delivery=await deliver(r,typed?text:body.trim());
+    await step('delivering');delivery=await deliver(r,typed?text:body.trim(),{noContent:text?.noContent===true});
     job.delivery=delivery||{status:'uncertain'};
     if(!['accepted','saved'].includes(delivery?.status)){
      throw Object.assign(Error('Delivery not confirmed'),{definitive:delivery?.status==='failed'});

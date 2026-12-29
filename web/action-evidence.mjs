@@ -18,6 +18,17 @@ export function resultData(out) {
   if (out && typeof out === 'object' && !Array.isArray(out)) return out;
   try { const v = JSON.parse(out); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
 }
+// These tools also keep what the person said, and answer in their own words. They
+// get no receipt; they only prove that the "anotei" of the turn is true, which
+// used to be cut (2026-12-19, an adjustment noted on a routine).
+const NOTED = {
+  note_routine_adjustment: out => resultData(out)?.ok === true,
+  jornada_anotar: out => resultData(out)?.saved === true,
+  lembrar: out => /^(?:Anotado na lista|Esse item já estava na lista)/.test(out),
+  anotar_midia: out => out === 'Anotado.',
+  anotar_no_espaco: out => /^Anotado no Space "/.test(out),
+  salvar_perfil_compra: out => /^Perfil de compra guardado/.test(out),
+};
 const clean = (v, limit = 300) => String(v ?? '').replace(/[\r\n\t]/g, ' ')
   .replace(/\[\[acao:[^\]]*\]\]|\{\{acao:[^}]*\}\}/g, '')
   .replace(/\[\[|\]\]/g, '').slice(0, limit);
@@ -187,6 +198,9 @@ function receipt(name, args, out) {
   if (name === 'consultar_evento') return trackerReadReceipt(out);
   if (TRACKER[name]) return trackerReceipt(name, out);
   const d = resultData(out);
+  // The call named another reminder than the one the person is answering
+  // (reminder-reply-note.mjs) and nothing ran: no action to vouch for.
+  if (d?.ok === false && d.code === 'OTHER_REMINDER') return null;
   if (['editar_lembrete','cancelar_lembrete'].includes(name)) return {family:'reminder',tool:name,
     state:d?.ok===true && validId(d.id) && typeof d.canal==='string' ? (name==='editar_lembrete'?'updated':'deleted') : d?.ok===false ? 'failed' : 'unknown',
     id:d?.id,target:d?.canal,at:d?.quando_legivel || d?.quando,inFlight:d?.inFlight===true,
@@ -249,6 +263,9 @@ function receipt(name, args, out) {
       if (name === 'memoria_escrever' && /^Página "[^"]+" salva\.$/.test(raw)) {
         return { ...base, state:'saved', id:`memory:${page}` };
       }
+      // The tool says it wrote nothing: a certain failure, not a doubt. The call
+      // that worked right after it is its redo.
+      if (/^(?:Nada gravado \(|Nada pra anotar:|Recusado:)/.test(raw)) return { ...base, state:'failed', notExecuted:true };
       return base;
     }
     const e = d?.action_evidence;
@@ -323,8 +340,11 @@ function reportedDocumentStatus(t) {
 // enviado pela loja", "o material guardado") describes, it does not claim. Neither
 // does a negated clause ("não mandei", "nada foi guardado", "sem link
 // registrado"), a question or a condition ("se cancelado").
-const FIRST_PERSON = /^(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei)$/;
+const FIRST_PERSON = /^(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei|adicionei|acrescentei|coloquei|gravei)$/;
 const ACTION_WORD = /\b(?:cancelei|remarquei|registrei|regist[r]?amos|enviei|enviamos|mandei|encaminhei|agendei|criei|anotei|guardei|salvei|memorizei|(?:cancelad|remarcad|enviad|agendad|registrad|programad|salv|guardad|anotad)[oa]s?|sent|registered|scheduled|saved|stored|noted)\b/g;
+// Said of a record, but also of too many other things to cut a sentence for them
+// ("documento criado com a lista de convidados"): see recordHint.
+const RECORD_ALSO = /\b(?:adicionei|acrescentei|coloquei|gravei|(?:adicionad|acrescentad|incluid|gravad|registrad|criad)[oa]s?|added|created|recorded)\b/g;
 const CLAUSE_BREAK = /[,;()[\]·|]|:(?=\s|$)|\s[—–-]\s|\s(?:mas|porem|but)\s|[.!?](?=\s|$)/;
 const COPULA = String.raw`foi|foram|esta|estao|ta|tao|ficou|ficaram|ja|deixei|deixamos|was|were|is|are|been`;
 const ADVERB = String.raw`tudo|todos?|todas?|devidamente|certinho|direitinho|bem|ja|sim|agora|mesmo|tambem|also|already|just|all|successfully`;
@@ -339,8 +359,8 @@ const leadIn = s => {
   for (let m; (m = rest.match(INTERJECTION));) rest = rest.slice(m[0].length).replace(/^[^a-z0-9]+/, '');
   return rest;
 };
-function assertedAction(t) {
-  for (const m of t.matchAll(ACTION_WORD)) {
+function assertedAction(t, words = ACTION_WORD) {
+  for (const m of t.matchAll(words)) {
     const clauses = t.slice(0, m.index).split(CLAUSE_BREAK);
     const head = clauses.pop();
     const after = t.slice(m.index + m[0].length);
@@ -378,15 +398,20 @@ const foldText = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 // reached, so it does not widen the claim classifier for normal replies.
 const SHEET_CONTEXT = /\b(?:planilhas?|planillas?|spreadsheets?|xlsx|abas?|biblioteca|library|versao|versoes|version|versions)\b/;
 const RECORD_WORD = /\b(?:anotei|registrei|regist[r]?amos|agendei|guardei|salvei|memorizei|criei|(?:anotad|registrad|agendad|programad|guardad|salv)[oa]s?|noted|saved|stored|scheduled|registered)\b/;
+// What the assistant keeps for the person, inside their own account.
+const RECORDS = new Set(['memory', 'list', 'reminder']);
+// A saved file is not one of them, and a note about it must not prove that it was saved.
+const FILE_CONTEXT = /\b(?:arquivos?|documentos?|pdfs?|fotos?|imagens?|pastas?|drive|files?|documents?|photos?|images?|folders?)\b/;
+const NOT_OURS = /^(?:\W)*(?:se\b|if\b|si\b|nao\b|not\b|no\b|voce\b|you\b|ela\b|ele\b)/;
+const unquoted = text => foldText(text).replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, ' ');
 const SEND_WORD = /\b(?:enviei|enviamos|mandei|encaminhei|enviad[oa]s?|sent)\b/;
 function claimFamily(line, authenticatedEmailSources, toolText = []) {
-  const fold = text => foldText(text).replace(/"[^"\n]*"|“[^”\n]*”|'[^'\n]*'|`[^`\n]*`/g, ' ');
-  const visible = fold(line.replace(ACTION_URL, ' '));
+  const visible = unquoted(line.replace(ACTION_URL, ' '));
   const own = ownActionClaim(visible);
   // Source labels are not part of the reported action. But "Enviei [o
   // e-mail]" is still a claim of ours and keeps its object for the check.
-  const t = own ? visible : fold(line.replace(/\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)/g, ' ').replace(ACTION_URL, ' '));
-  if (/^(?:\W)*(?:se\b|if\b|si\b|nao\b|not\b|no\b|voce\b|you\b|ela\b|ele\b)/.test(t)) return null;
+  const t = own ? visible : unquoted(line.replace(/\[[^\]\n]*\]\(https?:\/\/[^\s)]+\)/g, ' ').replace(ACTION_URL, ' '));
+  if (NOT_OURS.test(t)) return null;
   const urls = (line.match(ACTION_URL) || []).map(url => url.replace(/[.,;:!?]+$/, ''));
   const citedObserved = urls.some(url => authenticatedEmailSources.has(url));
   // A findings line that cites an observed message reports the source's
@@ -412,10 +437,15 @@ function claimFamily(line, authenticatedEmailSources, toolText = []) {
   // guardado na pasta" is not a memory.
   const asserted = claim.kind !== 'state';
   const memoryNoun = /\b(?:memoria|memory)\b/.test(t);
+  // "Registrei" alone also reports a finding ("registrei o pagamento de R$ 50 em
+  // 08/09"); with the place where records are kept it is our own writing. That
+  // place may be in an app or a service, so a turn that used a tool keeps it.
+  const recordPlace = asserted && !toolText.length && /\b(?:registrei|regist[r]?amos|registrad[oa]s?|registered)\b/.test(t)
+    && /\b(?:n[oa]s?|in|on)\s+(?:(?:[oa]s?|seus?|suas?|meus?|minhas?|the|your|my)\s+)?(?:logs?|diario|historico|registros?|anotacoes|notas|journal|history|records|notes)\b/.test(t);
   const teamRecord = new RegExp(String.raw`\b(?:roadmap|backlog)\s+(?:d[oa]s?|del|of\s+(?:the|our))\s+(?:time|equipe|equipo|suporte|soporte|desenvolvimento|support|team|${marcaNoTexto()})\b|\b(?:team|support)(?:'s)?\s+(?:roadmap|backlog)\b`);
   const family = /\b(?:lista|list|checklist)\b/.test(t) ? 'list'
     : /\b(?:bug|sugestao|desenvolvimento|support)\b/.test(t) || team.test(t) || !memoryNoun && claim.kind === 'own' && (/\b(?:pedido|demanda)\b/.test(t) || teamRecord.test(t)) ? 'support'
-    : memoryNoun || asserted && /\b(?:anotei|guardei|salvei|memorizei|saved|stored|noted|guardad[oa]s?|anotad[oa]s?)\b/.test(t) ? 'memory'
+    : memoryNoun || recordPlace || asserted && /\b(?:anotei|guardei|salvei|memorizei|saved|stored|noted|guardad[oa]s?|anotad[oa]s?)\b/.test(t) ? 'memory'
     : /\b(?:lembretes?|avisos?|alarmes?|reminders?|alarms?|recordatorios?)\b/.test(t) ? 'reminder'
     : /\b(?:mensagem|whatsapp|telegram|email|e-mail|rascunho|message|draft|correo|borrador)\b/.test(t) ? 'message' : null;
   if (!family) return null;
@@ -428,7 +458,18 @@ function claimFamily(line, authenticatedEmailSources, toolText = []) {
   // anotado"); a real record receipt of another kind still proves it and
   // replaces the sentence.
   const loose = (family === 'message' || family === 'memory' && !memoryNoun) && RECORD_WORD.test(t) && !SEND_WORD.test(t);
-  return { family, loose };
+  return { family, loose, kind:claim.kind };
+}
+// "Lembrete criado: pagar a luz", "Adicionei leite na lista", "Registrado: 6 km" say
+// the same as "anotei", in words claimFamily leaves alone. They only make the model
+// check (unkept-record.mjs), and are cut when it tried to record and could not.
+function recordHint(line, usedTools) {
+  const t = unquoted(line.replace(ACTION_URL, ' ')).replace(/[*_~]/g, '');
+  if (/^\W*(?:combinado|feito|fechado|pronto|done)\W+(?:(?:o|um|seu|the|your|a) )?(?:lembrete|reminder)\b/.test(t)) return 'reminder';
+  const claim = !NOT_OURS.test(t) && assertedAction(t, RECORD_ALSO);
+  if (!claim || claim.kind === 'state') return null;
+  return /\b(?:lista|list|checklist)\b/.test(t) ? 'list' : /\b(?:lembretes?|reminders?|recordatorios?)\b/.test(t) ? 'reminder'
+    : /\b(?:memoria|memory)\b/.test(t) || claim.kind === 'ack' && !usedTools && /\b(?:registrad|gravad|recorded)/.test(t) ? 'memory' : null;
 }
 // "Anotei" is this turn's action; "já está anotado" is state. Reading the
 // record only proves the state: an "anotei" without registrar_evento still gets cut.
@@ -452,6 +493,10 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
   const itemKey = s => String(s || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[*_`]/g,'').replace(/\s+/g,' ').trim();
   const turnKey = randomUUID();
   const toolText = [];
+  let noted = false;
+  let unproven = null; // collects during unproven(), below
+  let alreadyThere = false, notRecorded = ''; // what settle() was told
+  const hints = new Map(); // sentences only recordHint saw, until settle()
   let toolChars = 0;
   let onDroppedClaim = null, onHiddenAttempt = null; // TEMPORARY: diagnosticoDosFiltros port
   const w = words[languageKey(language)];
@@ -464,6 +509,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
       }
       const e = receipt(call.name, call.args, out);
       if (!e) {
+        if (NOTED[call.name]?.(out)) noted = true;
         // Kept only to recognize restatements of read results (claimFamily).
         if (toolChars < 400000) { const o = foldText(typeof out === 'string' ? out : JSON.stringify(out) || ''); toolText.push(o); toolChars += o.length; }
         return out;
@@ -505,7 +551,8 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
         && ((e.family === 'list' && e.id && sameList(e, l)) || (subjectKey(e) && subjectKey(l) === subjectKey(e))));
       // A call refused before running whose corrected call (same tool) went
       // through later in the turn, or now waits on the confirmation card.
-      const corrected = (e, i) => e.notExecuted && entries.slice(i + 1).some(l => l.tool === e.tool && !['unknown','failed'].includes(l.state));
+      // The two memory tools save the same thing, so one redoes the other.
+      const corrected = (e, i) => e.notExecuted && entries.slice(i + 1).some(l => (l.tool === e.tool || e.family === 'memory' && l.family === 'memory') && !['unknown','failed'].includes(l.state));
       const hiddenBy = (e, i) => e.state !== 'failed' ? '' : recreated(e, i) ? 'recreated' : redoneLater(e, i) ? 'redone' : corrected(e, i) ? 'corrected' : '';
       const visible = entries.map((e, i) => ({ e, rule:hiddenBy(e, i) })).filter(v => !(proposalShown && v.e.state === 'pending'));
       const shown = visible.filter(v => !v.rule).map(v => v.e);
@@ -548,7 +595,7 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
         if (shownLists.has(e.id)) return false;
         shownLists.add(e.id); return true;
       }),language);
-      let droppedClaim = false;
+      let droppedClaim = false, reasonGiven = false;
       // A spreadsheet edit that really ran this turn (a saved sheet receipt).
       // Gates the guard below, so a turn with no edit sees no change at all.
       const sheetDone = shown.find(e => e.family === 'sheet' && e.state === 'saved');
@@ -626,7 +673,13 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
           // A piece of the receipt echoed by the model right after the real
           // receipt: it's a duplicate, not content. Gone.
           if (afterReceipt && RECEIPT_FIELD.test(part)) return '';
-          const claim = claimFamily(part, observedEmailSources, toolText);
+          let claim = claimFamily(part, observedEmailSources, toolText);
+          const isFile = FILE_CONTEXT.test(foldText(part)) || SHEET_CONTEXT.test(foldText(part));
+          if (!claim && unproven && !noted && !isFile && shown.every(e => ['failed','found'].includes(e.state))) {
+            const family = recordHint(part, toolText.length > 0);
+            if (family) { hints.set(part, family); unproven.push({ sentence:part, family }); }
+          }
+          if (!claim && !unproven && hints.has(part)) claim = { family:hints.get(part), loose:true, kind:'own' };
           if (!claim) { afterReceipt = false; return part; }
           const f = claim.family;
           // Never keeps the destination/object invented by the model:
@@ -635,12 +688,22 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
             && (e.family === f || (['memory','list'].includes(f) && ['memory','list','tracker'].includes(e.family))
               || (claim.loose && ['memory','list','tracker','reminder'].includes(e.family)) || (f === 'reminder' && e.tool === 'enviar_mensagem')));
           if (allUsed(es)) { afterReceipt = true; return ''; }
+          const unkept = claim.kind !== 'state' && RECORDS.has(f) && (es.length ? es.every(e => e.state === 'failed') : !noted) && !isFile;
+          if (unproven && unkept) unproven.push({ sentence:part, family:f, loose:claim.loose });
+          if (unkept && notRecorded) {
+            for (const e of es) used.add(e.ref);
+            afterReceipt = false;
+            const first = !reasonGiven; reasonGiven = true;
+            return first ? notRecorded : '';
+          }
+          if (alreadyThere && RECORDS.has(f) && es.every(e => ['failed','found'].includes(e.state))) { afterReceipt = false; return part; }
           if (es.length) return speak(es, part);
           // The edit truly happened this turn: a confirmation that names the
           // spreadsheet (or its archived previous version) is true, so keep the
           // model's own words instead of cutting the reply to "I could not
           // confirm". Gated on the receipt, so no untouched turn is affected.
           if (sheetDone && SHEET_CONTEXT.test(foldText(part))) { used.add(sheetDone.ref); afterReceipt = true; return part; }
+          if (noted && (claim.loose || ['memory','list'].includes(f))) { afterReceipt = false; return part; }
           onDroppedClaim?.(part, f); // TEMPORARY: diagnosticoDosFiltros port
           afterReceipt = false;
           return emitOrDrop(es);
@@ -672,6 +735,21 @@ export function createActionJournal({ language = 'pt-BR', ownerText = '', shownR
       return final || (!proposalShown && (hadLegacyUnknown || droppedClaim) ? receiptAbove || w.unknown : '');
     },
     get entries() { return entries.map(e => ({...e})); },
+    // The sentences saying we recorded something that finish() would cut, or
+    // answer with a failure (unkept-record.mjs). Reports nothing.
+    unproven(text, opts) {
+      const observers = [onDroppedClaim, onHiddenAttempt], found = unproven = [];
+      onDroppedClaim = onHiddenAttempt = null;
+      try { this.finish(text, opts); } finally { [onDroppedClaim, onHiddenAttempt] = observers; unproven = null; }
+      return found;
+    },
+    // What that check found, before finish(). reason: what the person reads in place of
+    // the sentence when it was not recorded; it cannot be one more claim.
+    settle(outcome, reason = '') {
+      if (reason && !sentences(reason).some(part => claimFamily(part, new Set()) || recordHint(part))) notRecorded = reason;
+      if (outcome === 'already_there') alreadyThere = true;
+      if (['already_there','not_a_record'].includes(outcome)) hints.clear();
+    },
     observeDroppedClaims(fn) { onDroppedClaim = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port
     observeHiddenAttempts(fn) { onHiddenAttempt = fn; return this; }, // TEMPORARY: diagnosticoDosFiltros port
   };

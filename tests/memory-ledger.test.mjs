@@ -4,7 +4,9 @@
 // into the summary without any error, so a narrowed pattern would go unnoticed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractFacts, splitSummary } from '../web/memory.mjs';
+import { compactIfNeeded, extractFacts, splitSummary } from '../web/memory.mjs';
+import { messageClock } from '../web/message-clock.mjs';
+import { withDeepSeek } from '../core-proto/deepseek/scope.mjs';
 
 const kept = (line) => extractFacts([{ role: 'user', content: line }]).length === 1;
 
@@ -36,4 +38,24 @@ test('only reads what the person wrote', () => {
 test('still reads the ledger of summaries stored with the old Portuguese header', () => {
   const stored = 'They planned the trip.\n\n━━ DADOS DO USUÁRIO (verbatim, não alterar) ━━\n- Rua Augusta 1500\n- voo às 9h40';
   assert.deepEqual(splitSummary(stored), { prose: 'They planned the trip.', ledger: ['Rua Augusta 1500', 'voo às 9h40'] });
+});
+
+// The summary is read weeks after it is written: a "tomorrow" kept without its day
+// is taken for the day after whichever turn is reading it.
+test('compaction carries the day each message was written into the summary and the ledger', async t => {
+  Object.assign(process.env, { COMPACT_HIGH: '40', COMPACT_LOW: '20' });
+  t.after(() => { delete process.env.COMPACT_HIGH; delete process.env.COMPACT_LOW; });
+  const at = '2026-12-04T02:30:00.000Z', filler = 'x'.repeat(200);
+  const messages = [{ role: 'user', content: 'flight at 9:40', at }, { role: 'assistant', content: 'Noted', at },
+    { role: 'user', content: 'tomorrow at 3pm I see the doctor', at }, { role: 'assistant', content: filler, at },
+    { role: 'user', content: 'Thanks', at }, { role: 'assistant', content: 'Any time', at }];
+  let read;
+  const summarizer = { complete: async ({ messages: [m] }) => { read = m.content; return { text: 'They have a trip.' }; } };
+  const prevSummary = 'Before.\n\n━━ USER DATA (verbatim, do not change) ━━\n- flight at 9:40\n- Rua Augusta 1500';
+  const { summary, compacted } = await withDeepSeek(() => summarizer, () => compactIfNeeded({ messages, prevSummary,
+    clock: messageClock({ timeZone: 'America/Sao_Paulo', locale: 'en-US' }) }));
+  assert.equal(compacted, true);
+  assert.match(read, /I see the doctor\n\n\(System context: this message is from Thursday, December 3, 2026/);
+  assert.deepEqual(splitSummary(summary).ledger,
+    ['Rua Augusta 1500', '[2026-12-03 Thu] flight at 9:40', '[2026-12-03 Thu] tomorrow at 3pm I see the doctor']);
 });

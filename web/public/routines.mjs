@@ -1,7 +1,7 @@
 // The adjustments that still apply today in the routine's time zone. Routines with their own control take none.
 export function routineAdjustments(r, now = new Date()) {
     const config = r.config || {};
-    if (['curation', 'email_search', 'flight_monitor'].some(k => k in config) || !Array.isArray(config.adjustments))
+    if (['curation', 'flight_monitor'].some(k => k in config) || !Array.isArray(config.adjustments))
         return [];
     let today = now.toISOString().slice(0, 10);
     try {
