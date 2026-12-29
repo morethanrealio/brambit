@@ -5,7 +5,8 @@ import test from 'node:test';
 import { ToolRegistry } from '../core-proto/core.mjs';
 import { createActionJournal } from '../web/action-evidence.mjs';
 import { createReminderStoreFixture } from '../test-support/reminders/store-fixture.mjs';
-import { deliveredReminders, noteDeliveredReminders, reminderReplyNote } from '../web/reminder-reply-note.mjs';
+import { CHECKLIST_SCHEMA } from '../web/checklists.mjs';
+import { deliveredReminders, keptForReminder, noteDeliveredReminders, reminderReplyNote } from '../web/reminder-reply-note.mjs';
 
 test('the note names the reminders this conversation received, latest first', async t => {
   const f = await createReminderStoreFixture();
@@ -54,8 +55,39 @@ test('the note names the reminders this conversation received, latest first', as
   assert.deepEqual(await read(), []);
 });
 
+test('a bare "done" is recorded where the person already keeps the subject of the reminder', async t => {
+  const f = await createReminderStoreFixture();
+  t.after(() => f.db.close());
+  await f.db.exec(`${CHECKLIST_SCHEMA} CREATE TABLE mtr_harness.trackers(owner_user_id uuid, title text, kind text DEFAULT 'count', enabled boolean DEFAULT true, updated_at timestamptz DEFAULT now())`);
+  const tracker = (title, { kind = 'count', enabled = true, owner = f.userId } = {}) => f.db.query('INSERT INTO mtr_harness.trackers(owner_user_id,title,kind,enabled) VALUES($1,$2,$3,$4)', [owner, title, kind, enabled]);
+  const list = (title, items, finished = null) => f.db.query('INSERT INTO mtr_harness.checklists(id,user_id,title,name_key,revision,items,finalizada_em) VALUES($1,$2,$3,$3,3,$4,$5)',
+    [randomUUID(), f.userId, title, JSON.stringify(items.map(([nome, concluido = false]) => ({ id: `id-${nome}`, nome, concluido }))), finished]);
+  await tracker('Remédio da pressão');
+  await tracker('Peso', { kind: 'quantity' });
+  await tracker('Leite', { enabled: false });
+  await tracker('Leite', { owner: f.otherId });
+  await list('Mercado', [['leite'], ['leite de coco'], ['Ovo'], ['pão', true]]);
+  await list('Mercado antigo', [['leite']], new Date());
+  const kept = async message => (await keptForReminder({ userId: f.userId, message }, f.db, 'mtr_harness')).map(k => k.text);
+  assert.deepEqual(await kept('Tomar o REMEDIO da pressão'), ['the tracker "Remédio da pressão": registrar_evento with tracker="Remédio da pressão"']);
+  assert.match((await kept('Anotar o peso')).join(), /"Peso", which keeps a number: ask for the number/);
+  assert.deepEqual(await kept('Tomar o remédio do colesterol'), []);
+  const shopping = await kept('Comprar leite, ovos e pão');
+  assert.equal(shopping.length, 2);
+  assert.match(shopping[0], /"leite" of the list "Mercado": editar_lista with lista="Mercado", versao=3, .*"id":"id-leite","concluido":true/);
+  assert.match(shopping[1], /"id":"id-Ovo"/);
+
+  const read = async () => [{ id: 'r', message: 'Comprar leite', status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }];
+  const note = (registry, history = [{ role: 'assistant', content: '⏰ Lembrete: Comprar leite' }]) =>
+    noteDeliveredReminders(registry, { userId: f.userId, history }, read, undefined, args => keptForReminder(args, f.db, 'mtr_harness'));
+  assert.match(await note(new ToolRegistry().add({ name: 'editar_lista' })), /already keeps this in the open item "leite"/);
+  // A turn that cannot edit lists is not told to.
+  assert.match(await note(new ToolRegistry()), /reply with a few friendly words and nothing else/);
+});
+
 test('a database failure leaves the turn without the note', async () => {
   const ids = { userId: 'u', agentId: 'a', threadId: 't' };
+  assert.deepEqual(await keptForReminder({ userId: 'u', message: 'm' }, { query: async () => { throw Error('Synthetic failure'); } }, 's'), []);
   assert.deepEqual(await deliveredReminders(ids, { query: async () => { throw Error('Synthetic failure'); } }, 's'), []);
 });
 
@@ -63,7 +95,7 @@ test('the list of reminders repeats which one the person is answering', async ()
   const registry = new ToolRegistry().add({ name: 'listar_lembretes', run: async ({ full }) => `list ${full}` });
   const read = async () => [{ id: 'r', message: 'Pay the bill', status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }];
   const history = [{ role: 'assistant', content: '⏰ Reminder: Pay the bill' }];
-  assert.match(await noteDeliveredReminders(registry, { history }, read), /^\n\n\(System context: /);
+  assert.match(await noteDeliveredReminders(registry, { history }, read, undefined, async () => []), /^\n\n\(System context: /);
   assert.match(await registry.run('listar_lembretes', { full: true }), /^list true\n\nThe person is answering .*"Pay the bill", which was one-time/);
   // Opened again, the list may already show the change: the note does not come back.
   assert.equal(await registry.run('listar_lembretes', { full: true }), 'list true');
@@ -79,7 +111,7 @@ test('changing a reminder the person did not name is refused once', async () => 
   const turn = async (message, history = [{ role: 'assistant', content: '⏰ Reminder: Take the pill' }]) => {
     const registry = new ToolRegistry();
     for (const name of ['editar_lembrete', 'cancelar_lembrete']) registry.add({ name, run: async args => { changed.push(args.id || args.descricao); return '{"ok":true}'; } });
-    await noteDeliveredReminders(registry, { history, message }, async () => pending.slice(0, 1), async () => pending);
+    await noteDeliveredReminders(registry, { history, message }, async () => pending.slice(0, 1), async () => pending, async () => []);
     return registry;
   };
   let tools = await turn('Tomorrow at 9 instead');
