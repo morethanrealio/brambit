@@ -83,9 +83,9 @@ test('a bare "done" is recorded where the person already keeps the subject of th
   // A tracker of a number is only asked about: "done" brings nothing to record.
   const both = new ToolRegistry().add({ name: 'editar_lista' }).add({ name: 'registrar_evento' });
   const weigh = await note(both, 'Anotar o peso');
-  assert.match(weigh, /ask for the number/);
+  assert.match(weigh, /your whole reply is one short question asking for the number/);
   assert.doesNotMatch(weigh, /Record it there now/);
-  assert.match(await note(both, 'Anotar o peso e comprar leite'), /Record it there now.* Besides that, .*"Peso".* ask for the number/);
+  assert.match(await note(both, 'Anotar o peso e comprar leite'), /Record it there now.* Besides that, .*"Peso".* end with one short question/);
   // A turn that cannot edit lists is not told to.
   assert.match(await note(new ToolRegistry()), /reply with a few friendly words and nothing else/);
 });

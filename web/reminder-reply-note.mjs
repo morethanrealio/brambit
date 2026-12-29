@@ -93,12 +93,12 @@ export function reminderReplyNote(rows = [], { timeZone, history = [], kept = []
   if (!answersLast(rows, history)) {
     return { turn: `(System context: this conversation received a reminder and went on after it: ${about(last)}${earlier} Take which reminder the person means from the latest messages.)`, list: '', answering: '' };
   }
-  // A tracker of a number has nothing to record yet: told to record and to ask in
-  // one sentence, the model said "noted" with nothing recorded.
+  // A tracker of a number has nothing to record yet. Told only to ask, the model
+  // opened with "noted" and the whole reply was cut as unproven (action-evidence.mjs).
   const record = kept.filter(k => !k.number), ask = kept.filter(k => k.number);
   const done = kept.length
     ? [record.length && `the person already keeps this in ${record.map(k => k.text).join('; and in ')}. Record it there now, before replying, and say where in a few words. Leave out one that is about something else, and record nothing else.`,
-      ask.length && `the person keeps a number for this in ${ask.map(k => k.text).join(' and in ')}, and did not say it: ask for the number in one short line. Nothing goes there without it, so do not look that tracker up and do not say it was noted.`].filter(Boolean).join(' Besides that, ')
+      ask.length && `the person keeps a number for this in ${ask.map(k => k.text).join(' and in ')}, and did not say it: ${record.length ? 'end with' : 'your whole reply is'} one short question asking for the number${record.length ? '' : ', with nothing before it'}. Nothing is recorded without the number, so do not look that tracker up.`].filter(Boolean).join(' Besides that, ')
     : 'if a tracker listed in this context is about exactly this, or they asked before for this to be recorded, record it there. Otherwise reply with a few friendly words and nothing else: no tool, no new tracker, and not "noted", because nothing is recorded.';
   return {
     turn: `(System context: the last message above is not a reply of yours to what came before it: it is a scheduled reminder, ${about(last)} The person is answering that reminder.${earlier} Any other pending reminder is another subject: do not change it unless the person names it. If the person only says it is done: ${done} No other reminder and no next time.)`,
