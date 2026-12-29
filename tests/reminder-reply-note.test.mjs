@@ -70,17 +70,22 @@ test('a bare "done" is recorded where the person already keeps the subject of th
   await list('Mercado antigo', [['leite']], new Date());
   const kept = async message => (await keptForReminder({ userId: f.userId, message }, f.db, 'mtr_harness')).map(k => k.text);
   assert.deepEqual(await kept('Tomar o REMEDIO da pressão'), ['the tracker "Remédio da pressão": registrar_evento with tracker="Remédio da pressão"']);
-  assert.match((await kept('Anotar o peso')).join(), /"Peso", which keeps a number: ask for the number/);
   assert.deepEqual(await kept('Tomar o remédio do colesterol'), []);
   const shopping = await kept('Comprar leite, ovos e pão');
   assert.equal(shopping.length, 2);
   assert.match(shopping[0], /"leite" of the list "Mercado": editar_lista with lista="Mercado", versao=3, .*"id":"id-leite","concluido":true/);
   assert.match(shopping[1], /"id":"id-Ovo"/);
 
-  const read = async () => [{ id: 'r', message: 'Comprar leite', status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }];
-  const note = (registry, history = [{ role: 'assistant', content: '⏰ Lembrete: Comprar leite' }]) =>
-    noteDeliveredReminders(registry, { userId: f.userId, history }, read, undefined, args => keptForReminder(args, f.db, 'mtr_harness'));
+  const note = (registry, message = 'Comprar leite') =>
+    noteDeliveredReminders(registry, { userId: f.userId, history: [{ role: 'assistant', content: `⏰ Lembrete: ${message}` }] },
+      async () => [{ id: 'r', message, status: 'sent', channel: 'telegram', run_at: new Date(), finished_at: new Date() }], undefined, args => keptForReminder(args, f.db, 'mtr_harness'));
   assert.match(await note(new ToolRegistry().add({ name: 'editar_lista' })), /already keeps this in the open item "leite"/);
+  // A tracker of a number is only asked about: "done" brings nothing to record.
+  const both = new ToolRegistry().add({ name: 'editar_lista' }).add({ name: 'registrar_evento' });
+  const weigh = await note(both, 'Anotar o peso');
+  assert.match(weigh, /ask for the number/);
+  assert.doesNotMatch(weigh, /Record it there now/);
+  assert.match(await note(both, 'Anotar o peso e comprar leite'), /Record it there now.* Besides that, .*"Peso".* ask for the number/);
   // A turn that cannot edit lists is not told to.
   assert.match(await note(new ToolRegistry()), /reply with a few friendly words and nothing else/);
 });

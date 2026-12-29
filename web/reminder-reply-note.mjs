@@ -48,9 +48,9 @@ export async function keptForReminder({ userId, message }, db = pool, schema = S
     const trackers = await db.query(`SELECT title, kind FROM ${schema}.trackers WHERE owner_user_id = $1 AND enabled ORDER BY updated_at DESC`, [userId]);
     const lists = await db.query(`SELECT title, revision, items FROM ${schema}.checklists WHERE user_id = $1 AND finalizada_em IS NULL ORDER BY updated_at DESC LIMIT 100`, [userId]);
     return [
-      ...trackers.rows.filter(t => about(t.title)).map(t => ({ tool: 'registrar_evento', text: t.kind === 'quantity'
-        ? `the tracker ${JSON.stringify(t.title)}, which keeps a number: ask for the number in one short line, never record it without one`
-        : `the tracker ${JSON.stringify(t.title)}: registrar_evento with tracker=${JSON.stringify(t.title)}` })),
+      ...trackers.rows.filter(t => about(t.title)).map(t => t.kind === 'quantity'
+        ? { tool: 'registrar_evento', number: true, text: `the tracker ${JSON.stringify(t.title)}` }
+        : { tool: 'registrar_evento', text: `the tracker ${JSON.stringify(t.title)}: registrar_evento with tracker=${JSON.stringify(t.title)}` }),
       ...lists.rows.flatMap(l => l.items.filter(i => !i.concluido && about(i.nome)).map(i => ({ tool: 'editar_lista',
         text: `the open item ${JSON.stringify(i.nome)} of the list ${JSON.stringify(l.title)}: editar_lista with lista=${JSON.stringify(l.title)}, versao=${l.revision}, acao="itens" and operacoes=${JSON.stringify([{ tipo: 'atualizar', id: i.id, concluido: true }])}` }))),
     ].slice(0, MAX_KEPT);
@@ -93,8 +93,12 @@ export function reminderReplyNote(rows = [], { timeZone, history = [], kept = []
   if (!answersLast(rows, history)) {
     return { turn: `(System context: this conversation received a reminder and went on after it: ${about(last)}${earlier} Take which reminder the person means from the latest messages.)`, list: '', answering: '' };
   }
+  // A tracker of a number has nothing to record yet: told to record and to ask in
+  // one sentence, the model said "noted" with nothing recorded.
+  const record = kept.filter(k => !k.number), ask = kept.filter(k => k.number);
   const done = kept.length
-    ? `the person already keeps this in ${kept.map(k => k.text).join('; and in ')}. Record it there now, before replying, and say where in a few words. Leave out one that is about something else, and record nothing else.`
+    ? [record.length && `the person already keeps this in ${record.map(k => k.text).join('; and in ')}. Record it there now, before replying, and say where in a few words. Leave out one that is about something else, and record nothing else.`,
+      ask.length && `the person keeps a number for this in ${ask.map(k => k.text).join(' and in ')}, and did not say it: ask for the number in one short line. Nothing goes there without it, so do not look that tracker up and do not say it was noted.`].filter(Boolean).join(' Besides that, ')
     : 'if a tracker listed in this context is about exactly this, or they asked before for this to be recorded, record it there. Otherwise reply with a few friendly words and nothing else: no tool, no new tracker, and not "noted", because nothing is recorded.';
   return {
     turn: `(System context: the last message above is not a reply of yours to what came before it: it is a scheduled reminder, ${about(last)} The person is answering that reminder.${earlier} Any other pending reminder is another subject: do not change it unless the person names it. If the person only says it is done: ${done} No other reminder and no next time.)`,
