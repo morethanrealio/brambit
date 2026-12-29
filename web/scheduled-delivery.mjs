@@ -138,10 +138,10 @@ export function createScheduledDelivery({
   // long text. Keep the content, send a short notice through the template and
   // let the person's reply release it formatted (web/whatsapp-held-delivery.mjs).
   // Null when it can go out as it is, or when the window is open or unknown.
-  async function holdOnWhatsApp(target, phone, content, notice, { tracking, routineId } = {}) {
+  async function holdOnWhatsApp(target, phone, content, notice, { tracking, routineId, noContent = false } = {}) {
     if (!heldWhatsApp || !whatsappWindowOpen || !phone || !needsHolding(content, whatsappTemplateMax)) return null;
     try { if (await whatsappWindowOpen(phone) !== false) return null; } catch { return null; }
-    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, routineId, phone, body: content });
+    const id = await heldWhatsApp.hold({ userId: target.user_id, agentId: target.agent_id, routineId, phone, body: content, noContent });
     let receipt;
     try {
       receipt = await sendWhatsAppProactive(phone, notice, { templateText: notice, retryUnknown: false, tracking });
@@ -232,7 +232,8 @@ export function createScheduledDelivery({
   }
   const deliverToChannel = async (...args) => (await sendToChannel(...args)).receipt;
 
-  async function deliverRoutine(r, text) {
+  // `noContent`: the text only says why this run brought nothing (routineCutResult).
+  async function deliverRoutine(r, text, { noContent = false } = {}) {
     if (text?.type === 'curation-v1') {
       if (text.channel !== (r.channel || 'none') || text.userId !== r.user_id || text.routineId !== r.id) {
         throw deliveryFailure('CURATION_SCOPE_INVALID', 'Escopo da entrega de curadoria inválido.');
@@ -277,7 +278,7 @@ export function createScheduledDelivery({
     if (r.channel === 'whatsapp' && !typed && !(body.length > 3500 && r.email) && heldWhatsApp && waEnabled()) {
       const link = await getWhatsAppLinkForUser(r.user_id);
       const held = link?.enabled === false ? null
-        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }), { routineId: r.id });
+        : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }), { routineId: r.id, noContent });
       // Held content reaches the chat only on release; a "yes" in the chat
       // must still find the routine's card meanwhile.
       if (held) { await handOffConfirmations?.(r, body); return held; }

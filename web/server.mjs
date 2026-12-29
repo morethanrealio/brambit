@@ -2670,7 +2670,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
       history, summary: thread.summary || '', userMsg: message, assistantMsg: reply, title,
       attachments: anexoSelo ? [anexoSelo] : [],
     });
-    return { text: reply, attachments: anexoSelo ? [anexoSelo] : [] };
+    return { text: reply, attachments: anexoSelo ? [anexoSelo] : [], noContent: true };
   }
   // Curation opt-in: missing table/uncertain delivery blocks research spend.
   let curationHistory = null;
@@ -6845,7 +6845,7 @@ async function runRoutine(r, { agendada = false } = {}) {
   const thread = await getOrCreateThreadByTitle({
     agentId: agent.id, userId: r.user_id, title: `⏰ ${r.title}`,
   });
-  const emailReport = {}; // what the awaiting-reply search listed in this run
+  const emailReport = {}; // what the awaiting-reply search listed in this run, or that the search failed
   const result = await runConversationInThread(agent, thread, r.user_id, r.prompt, {
     kind:'routine',routineChannel:r.channel,routineTitle:r.title,routineScheduled:agendada,routineConfig:r.config,routineTz:r.tz,
     ...(hasMonitor ? {flightMonitor:monitor,routineId:r.id,routineTimezone:r.tz} : {}),
@@ -6865,7 +6865,7 @@ async function runRoutine(r, { agendada = false } = {}) {
   };
   return result.templateText !== undefined
     ? {type:'flight-monitor-v1',text:result.text,templateText:result.templateText,...(result.deliver===false?{deliver:false}:{})}
-    : routineCutResult(result.text, result.termination, result.language);
+    : routineCutResult(result.text, result.termination, result.language, { noContent: !!(result.noContent || emailReport.failed) });
 }
 
 // Writes a proactive message (routine/broadcast) into the thread that this

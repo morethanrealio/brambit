@@ -91,7 +91,7 @@ test('a run that did not end with a text is not a report: the next one repeats t
   // A search that fails leaves nothing to commit, and the report of 12:00 stands.
   h.state.now = new Date('2026-11-30T17:00:00Z'); h.state.fail = true;
   const failed = await h.run('r-14h');
-  assert.ok(failed.block.startsWith('[BUSCA DE E-MAIL FALHOU]')); assert.equal(failed.routineCheck.failed, true);
+  assert.ok(failed.block.startsWith('[BUSCA DE E-MAIL FALHOU]')); assert.equal(failed.routineCheck.failed, true); assert.equal(failed.report.failed, true);
   assert.equal(await failed.commit(), false);
   h.state.fail = false; h.state.now = new Date('2026-11-30T19:00:00Z');
   assert.match((await h.run('r-16h')).block, /in the report of 12:00/);

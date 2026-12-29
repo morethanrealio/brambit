@@ -1,4 +1,5 @@
 import { tagIdioma } from './locale.mjs';
+import { CREDIT_STOP_REASONS } from './execution-credit-errors.mjs';
 // Window of one scheduler tick (60s): protects only the immediate delivery of the
 // execution on the SAME channel, not future reminders nor action routines (none).
 export const ROUTINE_DELIVERY_WINDOW_MS = 60_000;
@@ -101,14 +102,19 @@ export async function judgeRoutineSilence(text, { kind, channel, ownControl = fa
 // records as 'partial' (never 'complete'), so a cut is never passed off as a
 // finished run. A clean finish (no termination, or the core's 'completed')
 // changes nothing.
+// `noContent` marks a run whose text only says why it brought nothing: a credit
+// stop, a cut with no text, or what the caller already knows (the no-balance
+// notice, an e-mail search that failed). Held on WhatsApp, it does not replace
+// the last delivery that has content (whatsapp-held-delivery.mjs).
 const ROUTINE_CUT_NOTE_PT = 'Tive um problema nesta execução. Se a resposta estiver incompleta me avisa que eu faço uma dupla checagem.';
 const ROUTINE_CUT_NOTE = {
   en: 'I had a problem in this run. If the answer looks incomplete, let me know and I will double-check it.',
   es: 'Tuve un problema en esta ejecución. Si la respuesta parece incompleta, avísame y hago una doble verificación.',
 };
-export function routineCutResult(text, termination, language) {
-  if (!termination || termination === 'completed') return text;
+export function routineCutResult(text, termination, language, { noContent = false } = {}) {
+  if (!termination || termination === 'completed') return noContent && text ? { text, noContent } : text;
   const note = ROUTINE_CUT_NOTE[tagIdioma(language)] || ROUTINE_CUT_NOTE_PT;
   const body = String(text ?? '').trim();
-  return { text: body ? `${body}\n\n${note}` : note, contentStatus: 'partial' };
+  return { text: body ? `${body}\n\n${note}` : note, contentStatus: 'partial',
+    ...(noContent || !body || CREDIT_STOP_REASONS.has(termination) ? { noContent: true } : {}) };
 }

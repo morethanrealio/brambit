@@ -9,7 +9,9 @@
 // the history. A message that only asks for the content ("ok") gets it directly.
 //
 // Of each routine only the latest delivery goes out: someone away for a week
-// used to receive seven editions of the same summary in a row. Nothing goes out
+// used to receive seven editions of the same summary in a row. A delivery that
+// only says why there is no content (no credit, e-mail search that failed) does
+// not take the place of the last one that has it: both go out. Nothing goes out
 // from a routine the person stopped after it was held.
 
 export const WA_HELD_SCHEMA = `
@@ -21,8 +23,10 @@ CREATE TABLE IF NOT EXISTS mtr_harness.whatsapp_held_messages (
  created_at timestamptz NOT NULL DEFAULT now(), sending_at timestamptz, released_at timestamptz);
 -- dropped_at: never sent, a newer delivery of the routine took its place or the routine was stopped.
 -- last_edition: the routine had already ended itself when this was held, so being off now stops nothing.
+-- no_content: the body only says why this run brought nothing.
 ALTER TABLE mtr_harness.whatsapp_held_messages ADD COLUMN IF NOT EXISTS routine_id uuid REFERENCES mtr_harness.routines(id) ON DELETE CASCADE;
 ALTER TABLE mtr_harness.whatsapp_held_messages ADD COLUMN IF NOT EXISTS last_edition boolean NOT NULL DEFAULT false;
+ALTER TABLE mtr_harness.whatsapp_held_messages ADD COLUMN IF NOT EXISTS no_content boolean NOT NULL DEFAULT false;
 ALTER TABLE mtr_harness.whatsapp_held_messages ADD COLUMN IF NOT EXISTS dropped_at timestamptz;
 -- Rows held before routine_id existed: the body opens with the routine's title. When it
 -- was turned off is unknown for them, so a routine already off still delivers.
@@ -60,7 +64,7 @@ export const isGoAhead = (msg) => msg?.type === 'text' && ACK.test(msg.text?.bod
 // notice is in the history, the content is not there yet.
 export function heldTurnNote(titles) {
   if (!titles.length) return null;
-  return `(System context: right after your reply, the platform itself sends in this chat the content it had only announced: ${titles.map((t) => `"${t}"`).join(', ')}. `
+  return `(System context: right after your reply, the platform itself sends in this chat the content it had only announced: ${[...new Set(titles)].map((t) => `"${t}"`).join(', ')}. `
     + 'You do not have that text and must not write, summarize or generate it again; if the person asks for it, say it comes right below. A routine stopped in this turn is not sent.)';
 }
 const titleOf = (body) => String(body || '').split('\n')[0].replace(/^\*|\*$/g, '').trim().slice(0, 120);
@@ -71,16 +75,16 @@ export function createWhatsAppHeldDelivery(pool, { persist = null, withdrawCards
   const T = 'mtr_harness.whatsapp_held_messages';
   const PENDING = `phone=$1 AND user_id=$2 AND released_at IS NULL AND dropped_at IS NULL AND created_at > now() - make_interval(days => ${HOLD_DAYS})`;
   const FREE = `(sending_at IS NULL OR sending_at < now() - interval '${STALE_CLAIM}')`;
-  // Of the row aliased h: a newer delivery of the routine exists, or the person stopped the routine.
-  const OUTDATED = `(EXISTS(SELECT 1 FROM ${T} n WHERE n.routine_id=h.routine_id AND n.phone=h.phone AND n.id>h.id)
+  // Of the row aliased h: a newer delivery of the routine takes its place, or the person stopped the routine.
+  const OUTDATED = `(EXISTS(SELECT 1 FROM ${T} n WHERE n.routine_id=h.routine_id AND n.phone=h.phone AND n.id>h.id AND (h.no_content OR NOT n.no_content))
     OR (NOT h.last_edition AND EXISTS(SELECT 1 FROM mtr_harness.routines r WHERE r.id=h.routine_id AND NOT r.enabled)))`;
   return {
     init: () => pool.query(WA_HELD_SCHEMA),
-    async hold({ userId, agentId, routineId = null, phone, body }) {
+    async hold({ userId, agentId, routineId = null, phone, body, noContent = false }) {
       await pool.query(`DELETE FROM ${T} WHERE created_at < now() - interval '30 days'`);
-      return (await pool.query(`INSERT INTO ${T}(user_id,agent_id,phone,body,routine_id,last_edition)
-        VALUES($1,$2,$3,$4,$5,COALESCE((SELECT NOT enabled FROM mtr_harness.routines WHERE id=$5),false)) RETURNING id`,
-        [userId, agentId || null, phone, body, routineId])).rows[0].id;
+      return (await pool.query(`INSERT INTO ${T}(user_id,agent_id,phone,body,routine_id,no_content,last_edition)
+        VALUES($1,$2,$3,$4,$5,$6,COALESCE((SELECT NOT enabled FROM mtr_harness.routines WHERE id=$5),false)) RETURNING id`,
+        [userId, agentId || null, phone, body, routineId, noContent])).rows[0].id;
     },
     attachNotice: (id, wamid) => pool.query(`UPDATE ${T} SET notice_wamid=$2 WHERE id=$1`, [id, wamid]),
     cancel: (id) => pool.query(`DELETE FROM ${T} WHERE id=$1 AND released_at IS NULL AND sending_at IS NULL`, [id]),
@@ -97,8 +101,8 @@ export function createWhatsAppHeldDelivery(pool, { persist = null, withdrawCards
       return (await pool.query(`SELECT body FROM ${T} h WHERE ${PENDING} AND ${FREE} AND NOT ${OUTDATED} ORDER BY id`, [phone, userId])).rows.map((r) => titleOf(r.body));
     },
     // Sends what is held for this number through `send` (a session message: the
-    // inbound that triggers this reopened the window), oldest first: the latest
-    // delivery of each routine still on, and every reminder.
+    // inbound that triggers this reopened the window), oldest first: what is not
+    // outdated of each routine still on, and every reminder.
     // Never throws: a failure leaves the rest held for the next message.
     async release({ phone, userId, send }) {
       const released = [];

@@ -37,6 +37,20 @@ test('an empty body delivers the note alone', () => {
   assert.match(out.text, /^Tive um problema/);
 });
 
+test('a run whose text only says why it brought nothing is marked, and the mark reaches the delivery', async () => {
+  assert.equal(routineCutResult('No credit left.', 'account_credit_exhausted', 'en').noContent, true);
+  assert.equal(routineCutResult('', 'empty_end', 'en').noContent, true);
+  assert.equal(routineCutResult('Half of the list', 'step_limit', 'en').noContent, undefined);
+  assert.equal(routineCutResult('', 'completed', 'en', { noContent: true }), '');
+  const executor = createRoutineExecutor({ claim: async () => true, phase: async () => true, finish: async () => true }, { heartbeatMs: 10_000 });
+  const seen = [];
+  const run = (result) => executor.execute({ id: 'r1', user_id: 'u1' }, { slot: 'manual:test', run: async () => result, deliver: async (r, text, info) => { seen.push([text, info]); return { status: 'accepted' }; } });
+  // The caller's own mark (no-balance notice, failed e-mail search) changes neither the text nor the status.
+  assert.equal((await run(routineCutResult('Search failed.', 'completed', 'en', { noContent: true }))).status, 'completed');
+  await run('A list');
+  assert.deepEqual(seen, [['Search failed.', { noContent: true }], ['A list', { noContent: false }]]);
+});
+
 test('the executor records a cut envelope as partial and delivers a string', async () => {
   let finished = null;
   const store = {

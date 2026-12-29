@@ -45,7 +45,7 @@ async function fixture(t, { run = async () => ({ text: 'answer' }) } = {}) {
     routine: async (title) => {
       const id = randomUUID();
       await f.db.query('INSERT INTO mtr_harness.routines VALUES($1,$2,$3,$4)', [id, userId, agentId, title]);
-      return { id, stop: () => f.db.query('UPDATE mtr_harness.routines SET enabled=false WHERE id=$1', [id]), hold: (text) => held.hold({ userId, agentId, routineId: id, phone, body: `*${title}*\n\n${text}` }) };
+      return { id, stop: () => f.db.query('UPDATE mtr_harness.routines SET enabled=false WHERE id=$1', [id]), hold: (text, extra) => held.hold({ userId, agentId, routineId: id, phone, body: `*${title}*\n\n${text}`, ...extra }) };
     },
     say: (text, extra = {}) => handler.process({ entry: [{ changes: [{ value: { metadata: { phone_number_id: 'synthetic-phone' }, messages: [{ id: `in-${++n}`, from: phone, type: 'text', text: { body: text }, ...extra }] } }] }] }),
     pending: async () => (await f.db.query('SELECT body FROM mtr_harness.whatsapp_held_messages WHERE released_at IS NULL AND dropped_at IS NULL')).rows.length,
@@ -67,6 +67,19 @@ test('a message is answered first, then only the latest delivery of each routine
   assert.doesNotMatch(f.turns[0].note, /wednesday|soup/);
   await f.say('and tomorrow?'); await until(() => f.turns.length === 2 && f.sent.length === 5);
   assert.equal(f.turns[1].note, null);
+  assert.equal(await f.pending(), 0);
+});
+
+test('a delivery with no content does not take the place of the last one that has it', async (t) => {
+  const f = await fixture(t), news = await f.routine('News'), empty = { noContent: true };
+  await news.hold('monday'); await news.hold('tuesday'); await news.hold('no credit', empty); await news.hold('still no credit', empty);
+  await f.say('hi'); await until(() => f.sent.length === 3);
+  assert.deepEqual(f.sent.slice(1).map((s) => s.split('\n').at(-1)), ['tuesday', 'still no credit']);
+  assert.equal(f.turns[0].note.match(/"News"/g).length, 1);
+  // Content again: what came before it, the failure included, is old.
+  await news.hold('no credit', empty); await news.hold('friday');
+  await f.say('ok'); await until(() => f.sent.length === 4);
+  assert.match(f.sent[3], /friday/);
   assert.equal(await f.pending(), 0);
 });
 

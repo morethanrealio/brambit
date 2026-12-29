@@ -229,9 +229,9 @@ test('a list reminder outside the WhatsApp window is held behind a notice', asyn
 });
 
 test('a held WhatsApp routine still hands its approval cards to the chat', async () => {
-  const handed = [];
+  const handed = [], held = [];
   const h = harness({
-    heldWhatsApp: { hold: async () => 9, attachNotice: async () => {}, cancel: async () => {} },
+    heldWhatsApp: { hold: async (row) => { held.push(row.noContent); return 9; }, attachNotice: async () => {}, cancel: async () => {} },
     whatsappWindowOpen: async () => false,
     handOffConfirmations: async (...args) => handed.push(args),
   });
@@ -240,4 +240,6 @@ test('a held WhatsApp routine still hands its approval cards to the chat', async
   assert.equal(res.status, 'accepted');
   assert.equal(handed.length, 1);
   assert.equal(handed[0][1], body);
+  await h.deliverRoutine({ ...row, channel: 'whatsapp', user_language: 'en' }, body, { noContent: true });
+  assert.deepEqual(held, [false, true]);
 });
