@@ -137,6 +137,9 @@ function buildStateNote(turnLog, motivo) {
     + `releia o estado atual (ler_arquivo_do_app / listar) antes de qualquer reescrita.`;
 }
 
+const CLOSING_RETRY_NOTE = '[Estado interno, não é a pessoa falando] A sua última saída não trouxe resposta em texto. As ferramentas acabaram neste turno: '
+  + 'nenhuma chamada nova foi nem será executada. Escreva agora, em texto corrido, a resposta final: o que já foi feito ou encontrado e o que ficou faltando.';
+
 const callSig = callSignature;
 
 function pruneTurnBlobs(messages, turnStart, providerName, consumedUpTo = Infinity, retainedToolResult = null) {
@@ -690,9 +693,21 @@ export async function runAgent({ provider, tools, system, userInput, images, his
       ? 'If the task is unfinished, close with ONE short sentence, in the language of the conversation, proposing to split what is left into smaller parts and asking which smaller part the person wants finished first; do NOT just ask them to say "continue" again, that was already tried and it did not fit.'
       : 'If the task is unfinished, close with ONE short sentence, in the language of the conversation: say that it is big and did not fit in one reply, and that the person only needs to ask you to continue.';
     const wrapSystem = `${system}\n\nATENÇÃO: você já usou todas as suas ferramentas neste turno. NÃO chame mais nenhuma ferramenta. Responda AGORA, de forma completa e útil, com base em tudo que você já levantou até aqui. Se ficou faltando confirmar algum item, entregue o que tem e diga com honestidade o que não deu pra confirmar. NÃO fale de bastidor com o usuário: nada de "limite de passos", "teto do turno", "ferramentas esgotadas", nem de negar que travou/sumiu. ${closingInstruction}`;
-    const res = await completeProvider({ system: wrapSystem, messages, tools: [] }, maxSteps);
-    if (res.usage) usages.push(res.usage);
-    coletarFontes(res);
+    const closeWith = async (input) => {
+      const out = await completeProvider({ system: wrapSystem, messages: input, tools: [] }, maxSteps);
+      if (out.usage) usages.push(out.usage);
+      coletarFontes(out);
+      return out;
+    };
+    let res = await closeWith(messages);
+    // The model sometimes answers this call with one more tool call written as
+    // text: the provider recovers the call, nothing runs, and the person used to
+    // get only the fixed sentence, with nothing about what was done. Ask once
+    // more, for text. The note is not kept in the history.
+    if (!res.creditStop && !protocolCode(res) && (res.toolCalls?.length || !res.text?.trim())) {
+      onEvent({ type: 'salvage_retry', steps: maxSteps });
+      res = await closeWith([...messages, { role: 'user', meta: 'estado', content: CLOSING_RETRY_NOTE }]);
+    }
     if (res.creditStop) return finish(res.text,res.creditStop);
     let text = protocolCode(res) ? protocolFallback(turnLog)
       : codingPromise(res.text, tools.defs, codingTurnContext(messages)) ? codingFallback(turnLog)

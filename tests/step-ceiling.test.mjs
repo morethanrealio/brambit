@@ -123,3 +123,21 @@ test('offerContinue=false with an empty salvage: empty text, no "continue" fallb
   assert.equal(r.termination, 'step_limit');
   assert.equal(r.text, '');
 });
+
+// The closing call sometimes comes back as one more tool call and no text; the person
+// then got only the fixed sentence. One more call, for text only, brings the real answer.
+test('closing that comes back as a tool call is asked once more for text', async () => {
+  n = 0;
+  let closings = 0;
+  const provider = {
+    name: 'offline',
+    complete: async (req) => {
+      if (req.tools?.length || closings++ === 0) return neverEndingProvider.complete(req);
+      return { stop: 'end', text: 'Corrigi janeiro. Falta fevereiro.' };
+    },
+  };
+  const r = await runAgent({ provider, tools, system: 's', userInput: 'corrige a planilha', maxSteps: 2 });
+  assert.equal(closings, 2);
+  assert.equal(r.text, 'Corrigi janeiro. Falta fevereiro.');
+  assert.doesNotMatch(JSON.stringify(r.messages), /não trouxe resposta em texto/);
+});
