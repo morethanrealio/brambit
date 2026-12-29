@@ -669,9 +669,10 @@ export async function runAgent({ provider, tools, system, userInput, images, his
   // When we land here due to END WITHOUT TEXT (truncation at the output cap), the message
   // above doesn't describe what happened; use an honest one about the cut.
   // `offerContinue: false` is for a caller whose reader can't usefully "continue"
-  // a turn (public support: a store's customer asked one thing). The closing
-  // delivers what was found and says plainly what wasn't; with no text the
-  // fallback is empty, so the caller answers with its own message.
+  // a turn (public support: a store's customer asked one thing; a sub-agent:
+  // every call starts from an empty history, so there is nothing to resume).
+  // The closing delivers what was found and says plainly what wasn't; with no
+  // text the fallback is empty, so the caller answers with its own message.
   const FALLBACK_MSG = !offerContinue ? ''
     : emptyEnd ? 'Minha resposta ficou longa e foi cortada no meio. Me diz "continua" que eu retomo daqui.' : proposeSplit ? SPLIT_MSG : CEILING_MSG;
   // State note BEFORE the salvage: goes into messages (and therefore into the
@@ -688,7 +689,7 @@ export async function runAgent({ provider, tools, system, userInput, images, his
   }
   try {
     const closingInstruction = !offerContinue
-      ? 'Deliver what you found. If something the person asked for was not found, say so plainly in ONE short sentence, in the language of the conversation. Never say the reply was big or did not fit, and never ask the person to continue.'
+      ? 'Deliver what you found or did. If something the person asked for was not found or not finished, say so plainly in ONE short sentence, in the language of the conversation. Never say the reply was big or did not fit, and never ask the person to continue.'
       : proposeSplit
       ? 'If the task is unfinished, close with ONE short sentence, in the language of the conversation, proposing to split what is left into smaller parts and asking which smaller part the person wants finished first; do NOT just ask them to say "continue" again, that was already tried and it did not fit.'
       : 'If the task is unfinished, close with ONE short sentence, in the language of the conversation: say that it is big and did not fit in one reply, and that the person only needs to ask you to continue.';

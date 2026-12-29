@@ -750,7 +750,7 @@ async function runResearchSubagent({ objetivo, formato, onUsage, language, searc
     ? `Research goal: ${objetivo}\n\nDesired answer format: ${formato}`
     : `Research goal: ${objetivo}`;
   const { text, usages } = await runAgent({
-    provider, tools: sub, system: comIdioma(SUBAGENT_SYSTEM, language), userInput, history: [], maxSteps: 10,
+    provider, tools: sub, system: comIdioma(SUBAGENT_SYSTEM, language), userInput, history: [], maxSteps: 10, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   // Each sub-agent model call is billed as kind='subagent' (same credit
@@ -808,7 +808,7 @@ async function runGoogleSubagent({ objetivo, formato, readTools, nowContext, onU
   try {
     const { text, usages, messages } = await runAgent({
       provider, tools: sub, system: comIdioma(GOOGLE_SUBAGENT_SYSTEM + '\n' + EMAIL_RESEARCH_CONTRACT, language),
-      userInput: partes.join('\n\n'), history: [], maxSteps: 10,
+      userInput: partes.join('\n\n'), history: [], maxSteps: 10, offerContinue: false,
       onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
     });
     pagination.observeRetainedResults(messages);
@@ -853,7 +853,7 @@ async function runConnectorSubagent({ objetivo, formato, readTools, system, fall
   try {
     const { text, usages, messages } = await runAgent({
       provider, tools: sub, system: system + '\n' + EMAIL_RESEARCH_CONTRACT,
-      userInput: partes.join('\n\n'), history: [], maxSteps: 10,
+      userInput: partes.join('\n\n'), history: [], maxSteps: 10, offerContinue: false,
       onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
     });
     pagination.observeRetainedResults(messages);
@@ -899,7 +899,7 @@ async function runSpreadsheetSubagent({ objetivo, formato, userId, sheets, onUsa
   if (formato) partes.push(`Desired answer format: ${formato}`);
   const { text, usages } = await runAgent({
     provider, tools: sub, system: comIdioma(SPREADSHEET_SUBAGENT_SYSTEM, language),
-    userInput: partes.join('\n\n'), history: [], maxSteps: 14,
+    userInput: partes.join('\n\n'), history: [], maxSteps: 14, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   if (onUsage) for (const u of (usages || [])) onUsage({ usage: u, kind: 'subagent' });
@@ -926,11 +926,11 @@ async function runSheetEditorSubagent({ objetivo, path, filename, sheets, rows, 
   ];
   const { text, usages } = await runAgent({
     provider, tools: sub, system: comIdioma(SHEET_EDITOR_SYSTEM, language),
-    userInput: partes.join('\n\n'), history: [], maxSteps: 16,
+    userInput: partes.join('\n\n'), history: [], maxSteps: 16, offerContinue: false,
     onEvent: ev => { if (ev?.type === 'tool_result') onToolOutput?.(ev.out); },
   });
   if (onUsage) for (const u of (usages || [])) onUsage({ usage: u, kind: 'subagent' });
-  return text || 'Editei a planilha, mas não consegui resumir a mudança.';
+  return text || 'A edição parou sem resumo: não há confirmação do que mudou nem de que ficou completa.';
 }
 
 // Config of the connector domains that enter the swarm (read -> sub-agent).
