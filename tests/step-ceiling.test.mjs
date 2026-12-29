@@ -37,11 +37,15 @@ test('bump respects the hard cap even for a larger base (livre mode)', () => {
   assert.equal(r.maxSteps, 60); // 40 * 2 = 80, capped at BUMP_CAP (60)
 });
 
-test('bumped turn hits the ceiling AGAIN (already escalated): budget goes back to base, ceilingRetry stays on', () => {
+test('after the split proposal, the part the person sends is a new request: base budget, no second split', () => {
   const prev = { role: 'assistant', content: 'wip', termination: 'step_limit', stepCeilingEscalated: true };
   const r = ceilingBudgetForTurn([prev], 22);
   assert.equal(r.maxSteps, 22);
-  assert.equal(r.ceilingRetry, true);
+  assert.equal(r.ceilingRetry, false);
+  // and if that part also hits the ceiling, its own "continue" gets the bump.
+  const persisted = { role: 'assistant', content: 'wip' };
+  r.annotate(persisted, 'step_limit');
+  assert.equal(ceilingBudgetForTurn([persisted], 22).maxSteps, 44);
 });
 
 test('annotate marks the streak on the persisted message only when this turn also hit the ceiling', () => {
