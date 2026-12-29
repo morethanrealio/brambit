@@ -145,3 +145,26 @@ test('closing that comes back as a tool call is asked once more for text', async
   assert.equal(r.text, 'Corrigi janeiro. Falta fevereiro.');
   assert.doesNotMatch(JSON.stringify(r.messages), /não trouxe resposta em texto/);
 });
+
+test('closing with text beside the tool call: that text is the reply when the second call brings none', async () => {
+  const second = {
+    'another call': () => neverEndingProvider.complete({}),
+    'no credit': async () => ({ creditStop: 'insufficient_credits', text: 'Sem saldo.', unavailable: true }),
+    failure: async () => { throw Error('Synthetic failure'); },
+  };
+  for (const [name, answer] of Object.entries({ ...second, text: async () => ({ stop: 'end', text: 'Falta fevereiro.' }) })) {
+    let closings = 0;
+    const provider = {
+      name: 'offline',
+      complete: async (req) => {
+        const call = await neverEndingProvider.complete(req);
+        if (req.tools?.length) return call;
+        return closings++ === 0 ? { ...call, text: 'Corrigi janeiro.' } : answer();
+      },
+    };
+    const r = await runAgent({ provider, tools, system: 's', userInput: 'corrige a planilha', maxSteps: 2 });
+    assert.equal(closings, 2, name);
+    assert.equal(r.termination, 'step_limit', name);
+    assert.equal(r.text, name in second ? 'Corrigi janeiro.' : 'Falta fevereiro.', name);
+  }
+});

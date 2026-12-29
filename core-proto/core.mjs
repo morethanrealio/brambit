@@ -704,10 +704,18 @@ export async function runAgent({ provider, tools, system, userInput, images, his
     // The model sometimes answers this call with one more tool call written as
     // text: the provider recovers the call, nothing runs, and the person used to
     // get only the fixed sentence, with nothing about what was done. Ask once
-    // more, for text. The note is not kept in the history.
+    // more, for text. The note is not kept in the history. A first answer that
+    // had text beside the call is the reply when the second one brings none.
     if (!res.creditStop && !protocolCode(res) && (res.toolCalls?.length || !res.text?.trim())) {
       onEvent({ type: 'salvage_retry', steps: maxSteps });
-      res = await closeWith([...messages, { role: 'user', meta: 'estado', content: CLOSING_RETRY_NOTE }]);
+      const first = res, spoke = !!first.text?.trim();
+      try { res = await closeWith([...messages, { role: 'user', meta: 'estado', content: CLOSING_RETRY_NOTE }]); }
+      catch (e) {
+        if (!spoke) throw e;
+        onEvent({ type: 'salvage_error', error: String(e?.message ?? e), steps: maxSteps });
+        res = first;
+      }
+      if (spoke && (res.creditStop || protocolCode(res) || !res.text?.trim())) res = first;
     }
     if (res.creditStop) return finish(res.text,res.creditStop);
     let text = protocolCode(res) ? protocolFallback(turnLog)
