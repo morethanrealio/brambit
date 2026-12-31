@@ -2435,6 +2435,7 @@
       "extras_note_one": "se suman al plan; valen por {count} día",
       "extras_note_other": "se suman al plan; valen por {count} días",
       "renews_on": "La franquicia se renueva el {date}.",
+      "weekly_release": "Ya se liberaron {released} de los {total} créditos mensuales del plan. El {date} se liberan {next} más, y lo que sobre se acumula hasta la renovación.",
       "basic_plan": "Básico",
       "trial": "Tu primer mes va por nuestra cuenta: estás en el {plan} hasta el {date}. Después de esa fecha, solo tienes que suscribirte para seguir; sin suscripción, la cuenta pasa al plan gratis.",
       "promo": "Promoción",

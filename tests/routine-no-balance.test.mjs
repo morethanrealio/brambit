@@ -66,3 +66,26 @@ test('low balance is not described as used up, for a person or a company', () =>
   assert.match(text({ ...LOW, remaining: 0, over: true }, 'pt-BR'), /^⚠️ Você usou toda a franquia/);
   assert.match(text({ ...LOW, remaining: 0.4 }, 'pt-BR'), /^⚠️ Você usou toda a franquia/);
 });
+
+// Allowance released in steps: 750 of 3000 so far, 750 more on January 16.
+const WEEKLY = { over: true, remaining: 0, franchise: 3000, extraAvailable: 0, planName: 'Basic', periodStart: '2027-01-09T00:00:00-03:00', periodEnd: '2027-02-09T15:00:00Z',
+  weekly: { released: 750, since: '2027-01-09T15:00:00.000Z', nextAt: '2027-01-16T15:00:00.000Z', nextCredits: 750 } };
+
+test('an allowance released in steps gives the date of the next release, not of the renewal', () => {
+  const text = (credit, language) => avisoCreditoEsgotado(credit, { language, link: 'https://example.invalid/credits' });
+  assert.equal(text(WEEKLY, 'pt-BR'), '⚠️ Você já usou os 750 créditos liberados até agora do plano *Basic*. Em 16 de janeiro liberam mais 750. Pra continuar agora, faça upgrade de plano ou compre um pacote de créditos em https://example.invalid/credits');
+  for (const language of ['pt-BR', 'en', 'es']) for (const credit of [WEEKLY, { ...WEEKLY, extraAvailable: 1000 }, { ...WEEKLY, over: false, remaining: 12 }]) {
+    const t = text(credit, language);
+    assert.match(t, /16/); assert.match(t, /750/); assert.doesNotMatch(t, /09|3[.,]000/);
+  }
+});
+
+test('whoever runs out again after a new release gets the notice, even within the week', async () => {
+  const credit = structuredClone(WEEKLY);
+  const { notice, clock } = fixture({ credit });
+  assert.notEqual(await notice.atStop(STOP), '');
+  clock.at += 86400_000;
+  assert.equal(await notice.atStop(STOP), '');
+  Object.assign(credit.weekly, { since: credit.weekly.nextAt, nextAt: '2027-01-23T15:00:00.000Z', released: 1500 });
+  assert.match(await notice.atStop(STOP), /1\.500 créditos liberados até agora .*23 de janeiro/);
+});

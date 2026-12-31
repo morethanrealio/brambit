@@ -4412,6 +4412,12 @@ function renderCreditsPanel(c) {
       const t = new Date(c.trialEndsAt).toLocaleDateString('pt-BR', { day:'2-digit', month:'long' });
       txt = tx('billing.trial', { plan: c.planName || tx('billing.basic_plan'), date: t });
     }
+    // Allowance released in steps: the bar counts what is released so far, so say
+    // how much more comes and when.
+    if (c.weekly) txt = tx('billing.weekly_release', {
+      released: nf(c.weekly.released), total: nf(c.franchise), next: nf(c.weekly.nextCredits),
+      date: new Date(c.weekly.nextAt).toLocaleDateString('pt-BR', { day:'2-digit', month:'long' }),
+    }) + ' ' + txt;
     E('usoReset').textContent = txt;
   }
   renderModels(c);
