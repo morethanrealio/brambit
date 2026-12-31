@@ -22,8 +22,8 @@ function fixture({ credit = LOW } = {}) {
 test('a daily routine gives one notice a week, and another person still gets theirs', async () => {
   const { notice, clock } = fixture();
   const first = await notice.atStop(STOP);
-  assert.match(first, /^⚠️ Não consegui rodar esta rotina por falta de saldo\. Você ainda tem 12 créditos, mas não é o suficiente/);
-  assert.match(first, /uma vez por semana\.$/);
+  assert.match(first, /^⚠️ Não consegui rodar esta rotina por falta de saldo\. .*uma vez por semana\. Você ainda tem 12 créditos, mas não é o suficiente/);
+  assert.match(first, /https:\/\/example\.invalid\/credits$/); // nothing glued to the link
   assert.equal(first.match(/⚠️/g).length, 1);
   for (let day = 1; day < 7; day++) { clock.at += 86400_000; assert.equal(await notice.atStop(STOP), ''); }
   assert.notEqual(await notice.atStop({ ...STOP, userId: 'bia' }), '');

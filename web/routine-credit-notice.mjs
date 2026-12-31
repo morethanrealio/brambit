@@ -40,7 +40,8 @@ export const BALANCE_STOPS = new Set(['account_credit_exhausted', 'credit_reserv
 // that the routine is what did not run, and that the silence after this is expected.
 export function routineNoCreditText(reason, language, { scheduled = false } = {}) {
   const t = (key) => productI18n().t(`delivery.routine_no_credit.${key}`, tagIdioma(language));
-  return [`⚠️ ${t('not_run')}`, String(reason || '').replace(/^⚠️\s*/, '').trim(), scheduled ? t('meanwhile') : ''].filter(Boolean).join(' ');
+  // The reason goes last: it ends in a link, and nothing may be glued to a link.
+  return [`⚠️ ${t('not_run')}`, scheduled ? t('meanwhile') : '', String(reason || '').replace(/^⚠️\s*/, '').trim()].filter(Boolean).join(' ');
 }
 
 export function createRoutineCreditNotice({ getConfig, setConfig, readCredit, noBalanceText, now = Date.now, log = console }) {
