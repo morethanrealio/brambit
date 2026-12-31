@@ -26,6 +26,24 @@ function listaAdmins(nomes, l) {
   return ns.length === 1 ? ns[0] : `${ns.slice(0, -1).join(', ')}${ou}${ns[ns.length - 1]}`;
 }
 
+// Some credit left, but less than the next call needs (credit_reservation_unavailable).
+// Null when the balance really ended: then "you have used it all" is the truth.
+function sobraInsuficiente(credit, l, empresa = null) {
+  const resta = Math.floor(Number(credit.remaining) || 0);
+  if (credit.over !== false || resta < 1) return null;
+  const n = num(resta, l), nome = empresa ? ` *${empresa}*` : '';
+  const um = resta === 1;
+  if (l === 'en') return empresa === null
+    ? `⚠️ You have ${n} ${um ? 'credit' : 'credits'} left, which is not enough to go on.`
+    : `⚠️ Your company${nome} has ${n} ${um ? 'credit' : 'credits'} left, which is not enough to go on.`;
+  if (l === 'es') return empresa === null
+    ? `⚠️ Te ${um ? 'queda' : 'quedan'} ${n} ${um ? 'crédito' : 'créditos'}, y no ${um ? 'alcanza' : 'alcanzan'} para continuar.`
+    : `⚠️ A la empresa${nome} le ${um ? 'queda' : 'quedan'} ${n} ${um ? 'crédito' : 'créditos'}, y no ${um ? 'alcanza' : 'alcanzan'} para continuar.`;
+  return empresa === null
+    ? `⚠️ Você ainda tem ${n} ${um ? 'crédito' : 'créditos'}, mas não é o suficiente para continuar.`
+    : `⚠️ A empresa${nome} ainda tem ${n} ${um ? 'crédito' : 'créditos'}, mas não é o suficiente para continuar.`;
+}
+
 // COMPANY credit exhausted. The balance is a single one for all members, so
 // everyone gets stuck together. A plain member never gets a purchase link (he
 // cannot buy: the route refuses); the text tells him to talk to the admin.
@@ -44,13 +62,14 @@ function avisoCreditoEsgotadoEmpresa(credit, { l, link, appClient, adminNomes })
   const empresa = credit.account?.orgName || '';
   const admin = credit.account?.role === 'admin';
   const nomes = listaAdmins(adminNomes, l);
+  const sobra = sobraInsuficiente(credit, l, empresa);
   const renova = credit.periodEnd
     ? new Date(credit.periodEnd).toLocaleDateString(LOCALE[l], { day: '2-digit', month: 'long', timeZone: defaultTimezone() })
     : null;
   if (l === 'en') {
     const quem = empresa ? `Your company *${empresa}*` : 'Your company';
     const quando = renova ? `renews on ${renova}` : 'renews at the start of the next cycle';
-    const fato = credit.extraTotal
+    const fato = sobra ? `${sobra} The *${plano}* plan allowance ${quando}.` : credit.extraTotal
       ? `⚠️ ${quem} has run out of credits. This cycle the company had ${cap} credits in total (${fr} from the *${plano}* plan allowance + ${extra} extra credits), and all members together have used them up. The allowance ${quando}; extra credits do not renew.`
       : `⚠️ ${quem} has run out of credits. This cycle all members together used the full ${fr}-credit allowance of the *${plano}* plan. It ${quando}.`;
     if (admin) return appClient ? fato : `${fato} As the company admin, you are the one who buys: to unblock everyone now, ${corp ? 'increase the corporate plan volume' : 'subscribe to the corporate plan'} or buy one-off credits for the company at ${link}`;
@@ -59,7 +78,7 @@ function avisoCreditoEsgotadoEmpresa(credit, { l, link, appClient, adminNomes })
   if (l === 'es') {
     const quem = empresa ? `Se acabaron los créditos de la empresa *${empresa}*` : 'Se acabaron los créditos de la empresa';
     const quando = renova ? `se renueva el ${renova}` : 'se renueva al inicio del próximo ciclo';
-    const fato = credit.extraTotal
+    const fato = sobra ? `${sobra} La franquicia del plan *${plano}* ${quando}.` : credit.extraTotal
       ? `⚠️ ${quem}. En este ciclo la empresa tuvo ${cap} créditos en total (${fr} de la franquicia del plan *${plano}* + ${extra} créditos extra) y entre todos los miembros ya los usaron todos. La franquicia ${quando}; los créditos extra no se renuevan.`
       : `⚠️ ${quem}. En este ciclo, entre todos los miembros, usaron toda la franquicia de ${fr} créditos del plan *${plano}*. ${quando[0].toUpperCase()}${quando.slice(1)}.`;
     if (admin) return appClient ? fato : `${fato} Como eres admin de la empresa, la compra es tuya: para liberar a todos ahora, ${corp ? 'aumenta el volumen del plan corporativo' : 'contrata el plan corporativo'} o compra créditos sueltos para la empresa en ${link}`;
@@ -67,7 +86,7 @@ function avisoCreditoEsgotadoEmpresa(credit, { l, link, appClient, adminNomes })
   }
   const quem = empresa ? `O crédito da empresa *${empresa}* acabou` : 'O crédito da empresa acabou';
   const quando = renova ? `renova em ${renova}` : 'renova no início do próximo ciclo';
-  const fato = credit.extraTotal
+  const fato = sobra ? `${sobra} A franquia do plano *${plano}* ${quando}.` : credit.extraTotal
     ? `⚠️ ${quem}. Neste ciclo a empresa teve ${cap} créditos no total (${fr} da franquia do plano *${plano}* + ${extra} de créditos extras) e o uso de todos os membros juntos já consumiu tudo. A franquia ${quando}; os créditos extras não renovam.`
     : `⚠️ ${quem}. Neste ciclo o uso de todos os membros juntos consumiu a franquia inteira de ${fr} créditos do plano *${plano}*. Ela ${quando}.`;
   if (admin) return appClient ? fato : `${fato} Como você é o admin da empresa, a compra é sua: pra liberar todo mundo agora, ${corp ? 'aumente o volume do plano corporativo' : 'assine o plano corporativo'} ou compre créditos avulsos pra empresa em ${link}`;
@@ -107,6 +126,7 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   const cap = num(credit.capacity || credit.franchise, l);
   const extra = num(credit.extraAvailable, l);
   const plano = credit.planName;
+  const sobra = sobraInsuficiente(credit, l);
   // REAL renewal date: the cycle is by the person's anniversary, not the 1st.
   const renova = credit.periodEnd
     ? new Date(credit.periodEnd).toLocaleDateString(LOCALE[l], { day: '2-digit', month: 'long', timeZone: defaultTimezone() })
@@ -114,6 +134,7 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   if (l === 'en') {
     const quando = renova ? `renews on ${renova}` : 'renews at the start of the next cycle';
     const comprar = appClient ? '' : ` To keep going now, upgrade your plan or buy a credit pack at ${link}`;
+    if (sobra) return `${sobra} The *${plano}* plan allowance ${quando}.${comprar}`;
     return credit.extraTotal
       ? `⚠️ Your credits have run out. This cycle you had ${cap} credits in total (${fr} from the *${plano}* plan allowance + ${extra} leftover extra credits) and you have used them all. The allowance ${quando}; extra credits do not renew.${comprar}`
       : `⚠️ You have used the full ${fr}-credit allowance of the *${plano}* plan this cycle. It ${quando}.${comprar}`;
@@ -121,12 +142,14 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   if (l === 'es') {
     const quando = renova ? `se renueva el ${renova}` : 'se renueva al inicio del próximo ciclo';
     const comprar = appClient ? '' : ` Para seguir ahora, mejora tu plan o compra un paquete de créditos en ${link}`;
+    if (sobra) return `${sobra} La franquicia del plan *${plano}* ${quando}.${comprar}`;
     return credit.extraTotal
       ? `⚠️ Se te acabaron los créditos. En este ciclo tuviste ${cap} créditos en total (${fr} de la franquicia del plan *${plano}* + ${extra} créditos extra que te quedaban) y ya los usaste todos. La franquicia ${quando}; los créditos extra no se renuevan.${comprar}`
       : `⚠️ Usaste toda la franquicia de ${fr} créditos del plan *${plano}* en este ciclo. ${quando[0].toUpperCase()}${quando.slice(1)}.${comprar}`;
   }
   const quando = renova ? `renova em ${renova}` : 'renova no início do próximo ciclo';
   const comprar = appClient ? '' : ` Pra continuar agora, faça upgrade de plano ou compre um pacote de créditos em ${link}`;
+  if (sobra) return `${sobra} A franquia do plano *${plano}* ${quando}.${comprar}`;
   return credit.extraTotal
     ? `⚠️ Seus créditos acabaram. Neste ciclo você teve ${cap} créditos no total (${fr} da franquia do plano *${plano}* + ${extra} de créditos extras que sobraram) e já consumiu tudo. A franquia ${quando}; os créditos extras não renovam.${comprar}`
     : `⚠️ Você usou toda a franquia de ${fr} créditos do plano *${plano}* neste ciclo. Ela ${quando}.${comprar}`;

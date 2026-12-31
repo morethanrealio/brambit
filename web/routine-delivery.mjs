@@ -1,5 +1,6 @@
 import { tagIdioma } from './locale.mjs';
 import { CREDIT_STOP_REASONS } from './execution-credit-errors.mjs';
+import { BALANCE_STOPS } from './routine-credit-notice.mjs';
 // Window of one scheduler tick (60s): protects only the immediate delivery of the
 // execution on the SAME channel, not future reminders nor action routines (none).
 export const ROUTINE_DELIVERY_WINDOW_MS = 60_000;
@@ -113,8 +114,10 @@ const ROUTINE_CUT_NOTE = {
 };
 export function routineCutResult(text, termination, language, { noContent = false } = {}) {
   if (!termination || termination === 'completed') return noContent && text ? { text, noContent } : text;
-  const note = ROUTINE_CUT_NOTE[tagIdioma(language)] || ROUTINE_CUT_NOTE_PT;
   const body = String(text ?? '').trim();
+  // The no-balance notice already says the routine did not run and why.
+  if (body && noContent && BALANCE_STOPS.has(termination)) return { text: body, contentStatus: 'partial', noContent };
+  const note = ROUTINE_CUT_NOTE[tagIdioma(language)] || ROUTINE_CUT_NOTE_PT;
   return { text: body ? `${body}\n\n${note}` : note, contentStatus: 'partial',
     ...(noContent || !body || CREDIT_STOP_REASONS.has(termination) ? { noContent: true } : {}) };
 }

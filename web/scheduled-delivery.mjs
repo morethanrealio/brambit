@@ -272,10 +272,13 @@ export function createScheduledDelivery({
     if (typed && text.deliver === false) return { channel: r.channel, status: 'saved' };
     const body = String(typed ? text.text : (text || '')).trim();
     if (!body) return;
-    const templateText = typed ? text.templateText : null;
+    // A run that brought nothing has nothing to hold: "it is ready, send me an OK"
+    // would be false. Its short reason goes out as it is, on one line in the template.
+    const reason = noContent && !typed ? `*${r.title}*: ${body.replace(/\s+/g, ' ')}` : '';
+    const templateText = typed ? text.templateText : reason && reason.length <= whatsappTemplateMax ? reason : null;
     const isChat = ['whatsapp', 'telegram'].includes(r.channel);
     // Above 3500 characters the email stays the better place for the full text.
-    if (r.channel === 'whatsapp' && !typed && !(body.length > 3500 && r.email) && heldWhatsApp && waEnabled()) {
+    if (r.channel === 'whatsapp' && !typed && templateText === null && !(body.length > 3500 && r.email) && heldWhatsApp && waEnabled()) {
       const link = await getWhatsAppLinkForUser(r.user_id);
       const held = link?.enabled === false ? null
         : await holdOnWhatsApp(r, link?.wa_phone, `*${r.title}*\n\n${body}`, heldNotice('routine', r.user_language, { title: r.title }), { routineId: r.id, noContent });

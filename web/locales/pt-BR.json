@@ -2581,6 +2581,10 @@
     }
   },
   "delivery": {
+    "routine_no_credit": {
+      "not_run": "Não consegui rodar esta rotina por falta de saldo.",
+      "meanwhile": "Quando houver saldo, suas rotinas voltam a rodar sozinhas. Até lá, eu aviso só uma vez por semana."
+    },
     "whatsapp_held": {
       "reminder": "⏰ Seu lembrete \"{summary}\" está pronto. Não mandei direto porque, depois de 24h sem conversa, o WhatsApp junta tudo numa linha só. Me manda um OK que eu te mando formatado.",
       "routine": "Seu \"{title}\" de hoje está pronto. Não mandei direto porque, depois de 24h sem conversa, o WhatsApp junta tudo numa linha só. Me manda um OK que eu te mando formatado."

@@ -1069,7 +1069,7 @@ import { registerGithubRepoPicker } from './github-repo-picker.mjs';
 import { costOf } from './pricing.mjs';
 import { MODELS, DEFAULT_MODEL, isValidModel, modelById, modelCatalog, pickAutoModel, isTestProvider } from './models.mjs';
 import { currentPeriod } from './period.mjs';
-import { deveAvisarRotinaSemCredito } from './routine-credit-notice.mjs';
+import { createRoutineCreditNotice, routineNoCreditText } from './routine-credit-notice.mjs';
 import { startScheduler, normalizeRoutineDays, routineDaysLabel, intervalLabel, localParts, isPauseOnlyRoutineChange } from './scheduler.mjs';
 import { parseRoutineTime, routineTimeLabel, routineSupersedeKey } from './routine-time.mjs';
 import { sendEmail, mailEnabled } from './mailer.mjs';
@@ -1788,13 +1788,8 @@ async function recordUsages(usages, dims, { noBill = false, eventId = null, stri
 
 async function getCreditStatus(userId) { return gasto.status(userId); }
 
-// ── Out-of-credit notice INSIDE a routine: once a week per person ──
-// A different notice at a different moment: the preventive one (credit running
-// low) lives in a plugin; this is what the allowance gate returns when a routine
-// tries to run with no credit at all. Own app_config key so neither resets the
-// other; the value is { [userId]: { at, period } }. The window and the rule for
-// when to notify live in routine-credit-notice.mjs (deveAvisarRotinaSemCredito), with its own test.
-const ROUTINE_CREDIT_WARN_KEY = 'routine_credit_warned';
+// Out-of-credit notice INSIDE a routine: once a week per person (routine-credit-notice.mjs).
+const routineCreditNotice = createRoutineCreditNotice({ getConfig, setConfig, readCredit: getCreditStatus, noBalanceText: (credit, o) => gasto.avisoSemSaldo(credit, o) });
 
 // Subscription bonus, paid period, Apple, company and handleStripeEvent moved
 // to a billing plugin (C2 port 3).
@@ -2459,7 +2454,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     // The out-of-balance text belongs to the spend implementation (e.g. credits
     // and a plan allowance in a plugin; in the core, the US$ cap).
     const semSaldo = await gasto.avisoSemSaldo(credit, { userId, language: idiomaResposta, appClient });
-    let reply = semSaldo.texto;
+    let reply = kind === 'routine' ? routineNoCreditText(semSaldo.texto, idiomaResposta, { scheduled: routineScheduled }) : semSaldo.texto;
     // Even with no credit, an opening request still needs the identification. We don't
     // run the model nor collect data, but we also don't hide who provides
     // the financial service.
@@ -2471,35 +2466,10 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
       : '';
     if (blockedAttachmentNotice) reply += `\n\n${blockedAttachmentNotice}`;
     let pendingCreditNotice = '';
-    // ── A routine without credit warns once a week, PER PERSON (09/09/2026) ──
-    // Before, every routine run of someone out of credit delivered this same
-    // warning on their channel: 42 warnings in 30 days, across 9 routines.
-    // Anyone with a daily routine got one a day, every day, until topping up.
-    // Silence costs nothing: the gate already blocks the model before any
-    // call, so a silent routine is as cheap as one that warns.
-    // The window is per PERSON, not per routine: someone with 4 routines gets ONE
-    // warning a week, not four. Only routines are affected; in real conversation
-    // (web, Telegram, WhatsApp, e-mail) the warning still goes out at once,
-    // because there the person is waiting and silence would look like a bug.
-    // Applies only to the SCHEDULED run: when the person taps "run now" in the
-    // app they're watching the screen for the result, and an empty reply there
-    // would make the routine look broken.
-    if (kind === 'routine' && routineScheduled) {
-      const avisados = (await getConfig(ROUTINE_CREDIT_WARN_KEY).catch(() => null)) || {};
-      const marca = avisados[userId] || null;
-      if (!deveAvisarRotinaSemCredito({ marca, periodStart: credit.periodStart })) {
-        // Empty text: the scheduler only delivers when text comes along, so the routine
-        // runs silently. It also doesn't log any turn to the thread ⏰ — the notice
-        // the person received last week is already there in the history.
-        console.log(`[rotina] user ${userId} out of credit, notice already given at ${marca?.at} — running silently`);
-        return { text: '', attachments: [] };
-      }
-      // About to notify now: logs the date BEFORE responding, so a routine that
-      // fires right after already falls into silence.
-      const nova = { at: new Date().toISOString(), period: credit.periodStart || null };
-      try { await setConfig(ROUTINE_CREDIT_WARN_KEY, { ...avisados, [userId]: nova }); }
-      catch (e) { console.error('[rotina] could not save the credit notice date:', e?.message ?? e); }
-    }
+    // A scheduled routine without credit warns once a week, per person. In silence
+    // the scheduler has no text to deliver, and no turn is logged to the thread ⏰:
+    // the notice the person received is already there in the history.
+    if (kind === 'routine' && routineScheduled && !await routineCreditNotice.claim(userId, credit.periodStart || null)) return { text: '', attachments: [] };
     // Same fail-safe as the with-credit path: a message that does NOT confirm
     // cancels the pending item. A later "go ahead" cannot revive an old action
     // the user already declined or moved on from by changing the subject.
@@ -6363,6 +6333,16 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
       }
     },
   });
+  // A routine the balance did not pay for, with nothing done: the weekly notice or
+  // silence, instead of the internal stop sentence on every run.
+  const noBalance = await routineCreditNotice.atStop({ kind, scheduled: routineScheduled, termination, nothingDone: !actionJournal.entries.length && !mediaUsages.length, userId, language: idiomaResposta, appClient });
+  if (noBalance !== null) {
+    await recordUsages(usages, { userId, agentId: agent.id, threadId: thread.id, turnId, kind });
+    if (!noBalance) return { text: '', attachments: [] };
+    await saveThreadTurn(thread.id, agent.id, { baseHistory, history: [...(thread.history || []), { role: 'user', content: message }, { role: 'assistant', content: noBalance }],
+      summary: thread.summary || '', userMsg: message, assistantMsg: noBalance });
+    return { text: noBalance, attachments: [], termination, language: idiomaResposta, noContent: true };
+  }
   // ── GROUNDING GUARD / grounding brake (grounding-guard.mjs) ────────
   // The action receipt answers "did the action happen?". This one answers the
   // question nobody owned: "was the stated fact LOOKED UP?". Coupon, link,
