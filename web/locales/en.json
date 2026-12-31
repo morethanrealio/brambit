@@ -2435,6 +2435,7 @@
       "extras_note_one": "added to the plan; they last {count} day",
       "extras_note_other": "added to the plan; they last {count} days",
       "renews_on": "The allowance renews on {date}.",
+      "weekly_release": "{released} of the plan's {total} monthly credits have been released so far. On {date}, {next} more are released, and what you do not use adds up until the renewal.",
       "basic_plan": "Basic",
       "trial": "Your first month is on us: you are on {plan} until {date}. After that date, just subscribe to keep going; without a subscription, the account moves to the free plan.",
       "promo": "Promotion",

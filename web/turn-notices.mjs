@@ -44,6 +44,17 @@ function sobraInsuficiente(credit, l, empresa = null) {
     : `⚠️ A empresa${nome} ainda tem ${n} ${um ? 'crédito' : 'créditos'}, mas não é o suficiente para continuar.`;
 }
 
+// Allowance released in steps (`credit.weekly`, web/spend.mjs): what ran out is what was
+// released so far, so the person is told when more comes, not when the cycle renews.
+function liberacaoSemanal(credit, l) {
+  const w = credit?.weekly;
+  if (!w) return null;
+  return {
+    released: num(w.released, l), next: num(w.nextCredits, l),
+    date: new Date(w.nextAt).toLocaleDateString(LOCALE[l], { day: '2-digit', month: 'long', timeZone: defaultTimezone() }),
+  };
+}
+
 // COMPANY credit exhausted. The balance is a single one for all members, so
 // everyone gets stuck together. A plain member never gets a purchase link (he
 // cannot buy: the route refuses); the text tells him to talk to the admin.
@@ -98,7 +109,7 @@ function avisoCreditoEsgotadoEmpresa(credit, { l, link, appClient, adminNomes })
 // the admin, no link.
 export function notaEmergenciaCredito(credit, { language, link, adminNomes = [] } = {}) {
   const l = lang(language);
-  if (credit?.account?.kind !== 'org') return TEXTOS[l].notaEmergencia(link);
+  if (credit?.account?.kind !== 'org') return TEXTOS[l].notaEmergencia(link, liberacaoSemanal(credit, l));
   const nomes = listaAdmins(adminNomes, l);
   const admin = credit.account.role === 'admin';
   if (l === 'en') {
@@ -127,6 +138,8 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   const extra = num(credit.extraAvailable, l);
   const plano = credit.planName;
   const sobra = sobraInsuficiente(credit, l);
+  const w = liberacaoSemanal(credit, l);
+  const comExtra = credit.extraAvailable > 0;
   // REAL renewal date: the cycle is by the person's anniversary, not the 1st.
   const renova = credit.periodEnd
     ? new Date(credit.periodEnd).toLocaleDateString(LOCALE[l], { day: '2-digit', month: 'long', timeZone: defaultTimezone() })
@@ -134,6 +147,9 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   if (l === 'en') {
     const quando = renova ? `renews on ${renova}` : 'renews at the start of the next cycle';
     const comprar = appClient ? '' : ` To keep going now, upgrade your plan or buy a credit pack at ${link}`;
+    if (w) return (sobra ? `${sobra} ${w.next} more from the *${plano}* plan will be released on ${w.date}.`
+      : comExtra ? `⚠️ You have used all the credits you have so far: ${w.released} released from the *${plano}* plan + ${extra} extra credits. ${w.next} more from the plan will be released on ${w.date}.`
+      : `⚠️ You have used the ${w.released} credits released so far from the *${plano}* plan. ${w.next} more will be released on ${w.date}.`) + comprar;
     if (sobra) return `${sobra} The *${plano}* plan allowance ${quando}.${comprar}`;
     return credit.extraTotal
       ? `⚠️ Your credits have run out. This cycle you had ${cap} credits in total (${fr} from the *${plano}* plan allowance + ${extra} leftover extra credits) and you have used them all. The allowance ${quando}; extra credits do not renew.${comprar}`
@@ -142,6 +158,9 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   if (l === 'es') {
     const quando = renova ? `se renueva el ${renova}` : 'se renueva al inicio del próximo ciclo';
     const comprar = appClient ? '' : ` Para seguir ahora, mejora tu plan o compra un paquete de créditos en ${link}`;
+    if (w) return (sobra ? `${sobra} El ${w.date} se liberan ${w.next} más del plan *${plano}*.`
+      : comExtra ? `⚠️ Ya usaste todos los créditos que tienes hasta ahora: ${w.released} liberados del plan *${plano}* + ${extra} créditos extra. El ${w.date} se liberan ${w.next} más del plan.`
+      : `⚠️ Ya usaste los ${w.released} créditos liberados hasta ahora del plan *${plano}*. El ${w.date} se liberan ${w.next} más.`) + comprar;
     if (sobra) return `${sobra} La franquicia del plan *${plano}* ${quando}.${comprar}`;
     return credit.extraTotal
       ? `⚠️ Se te acabaron los créditos. En este ciclo tuviste ${cap} créditos en total (${fr} de la franquicia del plan *${plano}* + ${extra} créditos extra que te quedaban) y ya los usaste todos. La franquicia ${quando}; los créditos extra no se renuevan.${comprar}`
@@ -149,6 +168,9 @@ export function avisoCreditoEsgotado(credit, { language, link, appClient = false
   }
   const quando = renova ? `renova em ${renova}` : 'renova no início do próximo ciclo';
   const comprar = appClient ? '' : ` Pra continuar agora, faça upgrade de plano ou compre um pacote de créditos em ${link}`;
+  if (w) return (sobra ? `${sobra} Em ${w.date} liberam mais ${w.next} do plano *${plano}*.`
+    : comExtra ? `⚠️ Você já usou todos os créditos que tem até agora: ${w.released} liberados do plano *${plano}* + ${extra} de créditos extras. Em ${w.date} liberam mais ${w.next} do plano.`
+    : `⚠️ Você já usou os ${w.released} créditos liberados até agora do plano *${plano}*. Em ${w.date} liberam mais ${w.next}.`) + comprar;
   if (sobra) return `${sobra} A franquia do plano *${plano}* ${quando}.${comprar}`;
   return credit.extraTotal
     ? `⚠️ Seus créditos acabaram. Neste ciclo você teve ${cap} créditos no total (${fr} da franquia do plano *${plano}* + ${extra} de créditos extras que sobraram) e já consumiu tudo. A franquia ${quando}; os créditos extras não renovam.${comprar}`
@@ -162,7 +184,9 @@ const TEXTOS = {
     joinhaSemCredito: 'A ação não foi executada: um 👍 não basta para confirmar uma ação irreversível. Ela continua aguardando confirmação por texto (por exemplo, "pode").',
     falhaSemCredito: 'A tentativa de concluir a ação falhou e precisa de análise do assistente, que está bloqueada por falta de créditos. Não houve uma nova tentativa automática. Quando tiver créditos, peça para conferir o que aconteceu antes de tentar novamente.',
     naoConclui: (label, err) => `❌ Não consegui concluir: ${label}. (${err})`,
-    notaEmergencia: link => `⚠️ Esse foi um turno de emergência (só recuperação do app). Seus créditos deste mês acabaram — pra continuar normalmente: ${link}`,
+    notaEmergencia: (link, w) => w
+      ? `⚠️ Esse foi um turno de emergência (só recuperação do app). Os créditos liberados até agora acabaram; em ${w.date} liberam mais ${w.next}. Pra continuar normalmente: ${link}`
+      : `⚠️ Esse foi um turno de emergência (só recuperação do app). Seus créditos deste mês acabaram — pra continuar normalmente: ${link}`,
     joinhaIrreversivel: label => `Essa é uma ação que não dá pra desfazer (${label}). Um 👍 não basta pra ela: me confirma por *texto* (responde "pode") que aí eu executo.`,
   },
   en: {
@@ -171,7 +195,9 @@ const TEXTOS = {
     joinhaSemCredito: 'The action was not executed: a 👍 is not enough to confirm an irreversible action. It is still waiting for a text confirmation (for example, "go ahead").',
     falhaSemCredito: 'The attempt to complete the action failed and needs the assistant to look into it, which is blocked because you are out of credits. No automatic retry was made. Once you have credits, ask me to check what happened before trying again.',
     naoConclui: (label, err) => `❌ I could not complete: ${label}. (${err})`,
-    notaEmergencia: link => `⚠️ This was an emergency turn (app recovery only). Your credits for this cycle have run out. To continue normally: ${link}`,
+    notaEmergencia: (link, w) => w
+      ? `⚠️ This was an emergency turn (app recovery only). The credits released so far have run out; ${w.next} more will be released on ${w.date}. To continue normally: ${link}`
+      : `⚠️ This was an emergency turn (app recovery only). Your credits for this cycle have run out. To continue normally: ${link}`,
     joinhaIrreversivel: label => `This action cannot be undone (${label}). A 👍 is not enough for it: confirm by *text* (reply "go ahead") and I will do it.`,
   },
   es: {
@@ -180,7 +206,9 @@ const TEXTOS = {
     joinhaSemCredito: 'La acción no se ejecutó: un 👍 no basta para confirmar una acción irreversible. Sigue esperando una confirmación por texto (por ejemplo, "adelante").',
     falhaSemCredito: 'El intento de completar la acción falló y necesita que el asistente lo revise, algo que está bloqueado por falta de créditos. No hubo un nuevo intento automático. Cuando tengas créditos, pídeme que revise lo que pasó antes de volver a intentarlo.',
     naoConclui: (label, err) => `❌ No pude completar: ${label}. (${err})`,
-    notaEmergencia: link => `⚠️ Este fue un turno de emergencia (solo para recuperar la app). Se te acabaron los créditos de este ciclo. Para seguir con normalidad: ${link}`,
+    notaEmergencia: (link, w) => w
+      ? `⚠️ Este fue un turno de emergencia (solo para recuperar la app). Se te acabaron los créditos liberados hasta ahora; el ${w.date} se liberan ${w.next} más. Para seguir con normalidad: ${link}`
+      : `⚠️ Este fue un turno de emergencia (solo para recuperar la app). Se te acabaron los créditos de este ciclo. Para seguir con normalidad: ${link}`,
     joinhaIrreversivel: label => `Esta acción no se puede deshacer (${label}). Un 👍 no basta: confírmame por *texto* (responde "adelante") y la hago.`,
   },
 };

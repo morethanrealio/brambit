@@ -26,6 +26,10 @@ export function deveAvisarRotinaSemCredito({ marca, periodStart = null, agora = 
   return agora - at >= janelaMs;
 }
 
+// The period the marker belongs to: the cycle, or the current release of an allowance
+// that comes in steps (`weekly`). Whoever runs out of the next release is told again.
+export const creditPeriod = (credit) => credit?.weekly?.since || credit?.periodStart || null;
+
 // app_config key, its own so the low-credit notice of a plugin and this one never
 // reset each other. Value: { [userId]: { at, period } }.
 export const ROUTINE_CREDIT_WARN_KEY = 'routine_credit_warned';
@@ -68,7 +72,7 @@ export function createRoutineCreditNotice({ getConfig, setConfig, readCredit, no
     async atStop({ kind, scheduled, termination, nothingDone, userId, language, appClient = false }) {
       if (kind !== 'routine' || !nothingDone || !BALANCE_STOPS.has(termination)) return null;
       const credit = await readCredit(userId);
-      if (scheduled && !await claim(userId, credit?.periodStart || null)) return '';
+      if (scheduled && !await claim(userId, creditPeriod(credit))) return '';
       const { texto } = await noBalanceText(credit, { userId, language, appClient });
       return routineNoCreditText(texto, language, { scheduled });
     },

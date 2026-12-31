@@ -1069,7 +1069,7 @@ import { registerGithubRepoPicker } from './github-repo-picker.mjs';
 import { costOf } from './pricing.mjs';
 import { MODELS, DEFAULT_MODEL, isValidModel, modelById, modelCatalog, pickAutoModel, isTestProvider } from './models.mjs';
 import { currentPeriod } from './period.mjs';
-import { createRoutineCreditNotice, routineNoCreditText } from './routine-credit-notice.mjs';
+import { creditPeriod, createRoutineCreditNotice, routineNoCreditText } from './routine-credit-notice.mjs';
 import { startScheduler, normalizeRoutineDays, routineDaysLabel, intervalLabel, localParts, isPauseOnlyRoutineChange } from './scheduler.mjs';
 import { parseRoutineTime, routineTimeLabel, routineSupersedeKey } from './routine-time.mjs';
 import { sendEmail, mailEnabled } from './mailer.mjs';
@@ -2469,7 +2469,7 @@ async function runConversationTurn(agent, thread, userId, message, opts = {}) {
     // A scheduled routine without credit warns once a week, per person. In silence
     // the scheduler has no text to deliver, and no turn is logged to the thread ⏰:
     // the notice the person received is already there in the history.
-    if (kind === 'routine' && routineScheduled && !await routineCreditNotice.claim(userId, credit.periodStart || null)) return { text: '', attachments: [] };
+    if (kind === 'routine' && routineScheduled && !await routineCreditNotice.claim(userId, creditPeriod(credit))) return { text: '', attachments: [] };
     // Same fail-safe as the with-credit path: a message that does NOT confirm
     // cancels the pending item. A later "go ahead" cannot revive an old action
     // the user already declined or moved on from by changing the subject.

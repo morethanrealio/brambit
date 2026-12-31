@@ -7,6 +7,8 @@
 //    DeepSeek route, which measures its own usage.
 //  disponivel(userId) → {remaining,held,available}. Preview: reserves nothing.
 //  status(userId) → {over,...}. over=true stops the turn before calling the model.
+//    Optional `weekly`, while an allowance released in steps still has some to come:
+//    {released,since,nextAt,nextCredits}. The notices then give the next release.
 //  registrar({userId,callId,usage,charge,dimensions}) → receipt for spend already
 //    made. Idempotent by callId.
 //  limparCheckpoints({dias}) and apagarConta(userId) → upkeep and account deletion.
