@@ -2581,6 +2581,10 @@
     }
   },
   "delivery": {
+    "routine_no_credit": {
+      "not_run": "I couldn't run this routine because there isn't enough balance.",
+      "meanwhile": "Your routines will run again on their own once there is balance. Until then, I will only tell you once a week."
+    },
     "whatsapp_held": {
       "reminder": "⏰ Your reminder \"{summary}\" is ready. I didn't send it straight away because, after 24h without a conversation, WhatsApp squeezes everything into a single line. Send me an OK and I'll send it formatted.",
       "routine": "Today's \"{title}\" is ready. I didn't send it straight away because, after 24h without a conversation, WhatsApp squeezes everything into a single line. Send me an OK and I'll send it formatted."

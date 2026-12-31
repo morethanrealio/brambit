@@ -2581,6 +2581,10 @@
     }
   },
   "delivery": {
+    "routine_no_credit": {
+      "not_run": "No pude ejecutar esta rutina por falta de saldo.",
+      "meanwhile": "Cuando haya saldo, tus rutinas volverán a ejecutarse solas. Hasta entonces, te aviso solo una vez por semana."
+    },
     "whatsapp_held": {
       "reminder": "⏰ Tu recordatorio \"{summary}\" está listo. No te lo mandé directo porque, después de 24h sin conversación, WhatsApp junta todo en una sola línea. Mándame un OK y te lo mando con su formato.",
       "routine": "Tu \"{title}\" de hoy está listo. No te lo mandé directo porque, después de 24h sin conversación, WhatsApp junta todo en una sola línea. Mándame un OK y te lo mando con su formato."
