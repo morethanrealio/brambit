@@ -240,6 +240,22 @@ test('a held WhatsApp routine still hands its approval cards to the chat', async
   assert.equal(res.status, 'accepted');
   assert.equal(handed.length, 1);
   assert.equal(handed[0][1], body);
-  await h.deliverRoutine({ ...row, channel: 'whatsapp', user_language: 'en' }, body, { noContent: true });
-  assert.deepEqual(held, [false, true]);
+  assert.deepEqual(held, [false]);
+});
+
+test('a routine that brought nothing gives its reason on WhatsApp instead of "it is ready"', async () => {
+  const held = [];
+  const h = harness({
+    heldWhatsApp: { hold: async (row) => { held.push(row.noContent); return 9; }, attachNotice: async () => {}, cancel: async () => {} },
+    whatsappWindowOpen: async () => false,
+  });
+  const target = { ...row, channel: 'whatsapp', user_language: 'en' };
+  await h.deliverRoutine(target, 'No balance.\n\nIt renews soon.', { noContent: true });
+  const [, , text, options] = h.calls.find(call => call[0] === 'whatsapp');
+  assert.equal(text, `*${row.title}*\n\nNo balance.\n\nIt renews soon.`);
+  assert.equal(options.templateText, `*${row.title}*: No balance. It renews soon.`);
+  assert.deepEqual(held, []);
+  // Too long for the template: held as before, still marked as having no content.
+  await h.deliverRoutine(target, 'Reason. '.repeat(150), { noContent: true });
+  assert.deepEqual(held, [true]);
 });
