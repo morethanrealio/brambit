@@ -29,9 +29,10 @@ export const IGNORE = new Map([
 ]);
 
 // Production code: excludes tests, test support, operations scripts (ops/),
-// repository automation (.github/) and what's served to the browser.
+// repository automation (.github/) and what's served to the browser (web/public and the
+// extensions' public folders).
 export const isProductionSource = (f) => /\.(?:c|m)?(?:j|t)s$/.test(f) && !/\.test\./.test(f)
-  && !/^(?:test-support|test-fixtures|ops|dev|\.github|web\/public)\//.test(f);
+  && !/^(?:test-support|test-fixtures|ops|dev|\.github|web\/public|web\/extensions\/[^/]+\/public)\//.test(f);
 
 export function envReads(text) {
   const out = new Set();
