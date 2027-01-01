@@ -231,7 +231,14 @@
     "avatar_live_failed": "Couldn't talk to the avatar now. Try again.",
     "avatar_no_credit": "You have no credit left to talk to the avatar.",
     "avatar_daily_limit": "You've used today's time with avatars. Try again tomorrow.",
-    "avatar_busy": "Too many people are talking to avatars right now. Try again in a few minutes."
+    "avatar_busy": "Too many people are talking to avatars right now. Try again in a few minutes.",
+    "private_chat_off": "The private chat is turned off.",
+    "private_chat_bad_request": "The private chat couldn't read this request. Reload the page and try again.",
+    "private_chat_evidence_unavailable": "The machine's evidence isn't available right now, so nothing was sent. Try again in a moment.",
+    "private_chat_provider_down": "The private model isn't answering right now. Try again in a moment.",
+    "private_chat_too_long": "This conversation got too long for the private chat. Clear it to start another.",
+    "private_chat_no_credit": "You have no credits left for the private chat.",
+    "private_chat_one_at_a_time": "Wait for the previous reply to finish."
   },
   "confirm": {
     "common": {
@@ -2809,5 +2816,42 @@
   },
   "avatar": {
     "voice_sample": "Hi! This is how I'll sound when I answer you."
+  },
+  "private_chat": {
+    "nav": "<0/> Private chat",
+    "page_title": "Private chat · {brand}",
+    "title": "Private chat",
+    "back": "Back",
+    "clear": "Clear conversation",
+    "placeholder": "Write a message",
+    "send": "Send",
+    "stop": "Stop",
+    "writing": "Writing…",
+    "settings": {
+      "title": "Private chat",
+      "turn_on": "Turn on the <0>fully private model</0>.",
+      "what_it_does": "Adds a chat encrypted in your browser: {brand} relays the messages but can't read or store them. Text only, without your assistant's memory, files, search or connected accounts. Uses your credits.",
+      "open": "<0>Open the private chat</0>"
+    },
+    "about": {
+      "title": "What is private here",
+      "how": "Your browser encrypts each message to a sealed machine that runs the model, after checking the machine's signed evidence. {brand} relays the messages without being able to read them, and stores none.",
+      "limits": "Text only: no memory, files, web search, connected accounts, WhatsApp or routines.",
+      "history": "The conversation exists only in this tab. Close it and it is gone.",
+      "model": "The model answers without the usual refusals. It can be wrong: check what matters.",
+      "trust": "What the check can't prove: which exact model file the machine loaded, and the code of this page, which comes from {brand}.",
+      "usage": "We record how much each message spent, never what it said."
+    },
+    "seal": {
+      "checking": "Checking the machine…",
+      "ok": "Machine verified",
+      "failed": "Machine not verified"
+    },
+    "errors": {
+      "evidence": "The machine's evidence didn't pass the check, so nothing was sent. Try again in a moment.",
+      "reply": "The reply arrived incomplete or couldn't be decrypted. Try again.",
+      "network": "The connection dropped. Try again.",
+      "cut": "The reply hit the length limit. Ask for the rest to continue."
+    }
   }
 }

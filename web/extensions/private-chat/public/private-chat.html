@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title data-i18n="private_chat.page_title">Private chat · __MARCA__</title>
+<style nonce="__CSP_NONCE__">
+  :root{--bg:#f4eee4;--card:#fffdf8;--line:#e5ddcd;--accent:#c97a52;--accent2:#dd9568;--txt:#2b2723;--mut:#736c5f;--ok:#3d7a4e;--err:#b25438;--bubble:#f3e4d8;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  *{box-sizing:border-box;}
+  [hidden]{display:none!important;}
+  body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.6 var(--font);height:100vh;height:100dvh;display:flex;flex-direction:column;}
+  header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line);}
+  header h1{font-size:17px;margin:0;}
+  header .push{margin-left:auto;}
+  a{color:var(--accent);}
+  .seal{font-size:13px;color:var(--mut);}
+  .seal[data-state=ok]{color:var(--ok);}
+  .seal[data-state=failed]{color:var(--err);}
+  main{flex:1;overflow:auto;padding:20px 16px;}
+  .in{max-width:760px;margin:0 auto;}
+  .about{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;}
+  .about h2{font-size:16px;margin:0 0 8px;}
+  .about p,.about ul{margin:0 0 12px;}
+  .about ul{padding-left:20px;}
+  .m{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 16px;}
+  .m.user{background:var(--bubble);border-radius:14px;padding:10px 14px;margin-left:15%;}
+  .m.note{color:var(--mut);font-size:14px;}
+  .err{color:var(--err);font-size:14.5px;margin:0 0 12px;}
+  form{background:var(--card);border-top:1px solid var(--line);padding:12px 16px;}
+  form .in{display:flex;gap:10px;align-items:flex-end;}
+  textarea{flex:1;min-height:46px;max-height:200px;resize:none;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;background:#fff;color:var(--txt);}
+  button{border:0;border-radius:9px;padding:10px 16px;font:inherit;font-size:14.5px;font-weight:600;cursor:pointer;background:var(--accent);color:#fff;}
+  button:hover{background:var(--accent2);}
+  button:disabled{opacity:.55;cursor:default;}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--mut);padding:6px 12px;font-size:13.5px;}
+</style>
+</head>
+<body>
+<header>
+  <a href="/" data-i18n="private_chat.back">Back</a>
+  <h1 data-i18n="private_chat.title">Private chat</h1>
+  <span class="seal" id="seal" role="status"></span>
+  <button type="button" class="ghost push" id="clear" hidden data-i18n="private_chat.clear">Clear conversation</button>
+</header>
+<main id="scroll"><div class="in">
+  <section class="about" id="about">
+    <h2 data-i18n="private_chat.about.title">What is private here</h2>
+    <p data-i18n="private_chat.about.how">Your browser encrypts each message to a sealed machine that runs the model, after checking the machine's signed evidence. __MARCA__ relays the messages without being able to read them, and stores none.</p>
+    <ul>
+      <li data-i18n="private_chat.about.limits">Text only: no memory, files, web search, connected accounts, WhatsApp or routines.</li>
+      <li data-i18n="private_chat.about.history">The conversation exists only in this tab. Close it and it is gone.</li>
+      <li data-i18n="private_chat.about.model">The model answers without the usual refusals. It can be wrong: check what matters.</li>
+      <li data-i18n="private_chat.about.trust">What the check can't prove: which exact model file the machine loaded, and the code of this page, which comes from __MARCA__.</li>
+      <li data-i18n="private_chat.about.usage">We record how much each message spent, never what it said.</li>
+    </ul>
+  </section>
+  <div id="messages" aria-live="polite"></div>
+  <p class="err" id="error" role="alert" hidden></p>
+</div></main>
+<form id="form"><div class="in">
+  <textarea id="text" rows="1" data-i18n-placeholder="private_chat.placeholder" placeholder="Write a message" data-i18n-aria-label="private_chat.placeholder" aria-label="Write a message"></textarea>
+  <button id="send" data-i18n="private_chat.send">Send</button>
+  <button type="button" id="stop" hidden data-i18n="private_chat.stop">Stop</button>
+</div></form>
+<script type="application/json" data-i18n-texts="private_chat"></script>
+<script src="/page-texts.js"></script>
+<script type="module" src="/private-chat/page.js"></script>
+</body>
+</html>

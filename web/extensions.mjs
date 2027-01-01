@@ -24,14 +24,16 @@ import { readProfile } from './profiles.mjs';
 
 export const EXTENSIONS = {
   'public-support': { load: () => import('./extensions/public-support/index.mjs'), pluginPorts: ['atendimentoPublico'] },
+  'private-chat': { load: () => import('./extensions/private-chat/index.mjs'), pluginPorts: [] },
 };
 
 // Per usage profile: what runs by default, what has to run, what can't.
 export const PROFILE_EXTENSIONS = {
-  complete: { defaults: ['public-support'], requires: [], forbids: [] },
+  complete: { defaults: ['public-support', 'private-chat'], requires: [], forbids: [] },
   // Strangers never reach a personal installation.
-  personal: { defaults: [], requires: [], forbids: ['public-support'] },
-  'public-support': { defaults: ['public-support'], requires: ['public-support'], forbids: [] },
+  personal: { defaults: ['private-chat'], requires: [], forbids: ['public-support'] },
+  // Only the owner has an account there, and no chat of their own.
+  'public-support': { defaults: ['public-support'], requires: ['public-support'], forbids: ['private-chat'] },
 };
 
 export function readExtensions(value = process.env.BRAMBIT_EXTENSIONS, { profile = readProfile(), registry = EXTENSIONS, rules = PROFILE_EXTENSIONS } = {}) {
