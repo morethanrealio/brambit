@@ -231,7 +231,14 @@
     "avatar_live_failed": "No pude hablar con el avatar ahora. Inténtalo de nuevo.",
     "avatar_no_credit": "No tienes crédito para hablar con el avatar.",
     "avatar_daily_limit": "Ya usaste el tiempo de hoy con avatares. Inténtalo de nuevo mañana.",
-    "avatar_busy": "Hay demasiadas personas hablando con avatares ahora. Inténtalo de nuevo en unos minutos."
+    "avatar_busy": "Hay demasiadas personas hablando con avatares ahora. Inténtalo de nuevo en unos minutos.",
+    "private_chat_off": "El chat privado está desactivado.",
+    "private_chat_bad_request": "El chat privado no pudo leer esta solicitud. Recarga la página e inténtalo de nuevo.",
+    "private_chat_evidence_unavailable": "Las pruebas de la máquina no están disponibles ahora, así que no se envió nada. Inténtalo de nuevo en un momento.",
+    "private_chat_provider_down": "El modelo privado no responde ahora. Inténtalo de nuevo en un momento.",
+    "private_chat_too_long": "Esta conversación es demasiado larga para el chat privado. Bórrala para empezar otra.",
+    "private_chat_no_credit": "No te quedan créditos para el chat privado.",
+    "private_chat_one_at_a_time": "Espera a que termine la respuesta anterior."
   },
   "confirm": {
     "common": {
@@ -2810,5 +2817,42 @@
   },
   "avatar": {
     "voice_sample": "¡Hola! Así voy a sonar cuando te responda."
+  },
+  "private_chat": {
+    "nav": "<0/> Chat privado",
+    "page_title": "Chat privado · {brand}",
+    "title": "Chat privado",
+    "back": "Volver",
+    "clear": "Borrar la conversación",
+    "placeholder": "Escribe un mensaje",
+    "send": "Enviar",
+    "stop": "Detener",
+    "writing": "Escribiendo…",
+    "settings": {
+      "title": "Chat privado",
+      "turn_on": "Activar el <0>modelo totalmente privado</0>.",
+      "what_it_does": "Agrega un chat cifrado en tu navegador: {brand} retransmite los mensajes, pero no puede leerlos ni los guarda. Solo texto, sin la memoria, los archivos, la búsqueda ni las cuentas conectadas de tu asistente. Usa tus créditos.",
+      "open": "<0>Abrir el chat privado</0>"
+    },
+    "about": {
+      "title": "Qué es privado aquí",
+      "how": "Tu navegador cifra cada mensaje para una máquina sellada, que ejecuta el modelo, después de comprobar las pruebas firmadas de esa máquina. {brand} retransmite los mensajes sin poder leerlos y no guarda ninguno.",
+      "limits": "Solo texto: sin memoria, archivos, búsqueda en internet, cuentas conectadas, WhatsApp ni rutinas.",
+      "history": "La conversación existe solo en esta pestaña. Si la cierras, desaparece.",
+      "model": "El modelo responde sin los rechazos habituales. Puede equivocarse: comprueba lo importante.",
+      "trust": "Lo que la comprobación no demuestra: qué archivo exacto del modelo cargó la máquina y el código de esta página, que viene de {brand}.",
+      "usage": "Registramos cuánto gastó cada mensaje, nunca lo que decía."
+    },
+    "seal": {
+      "checking": "Comprobando la máquina…",
+      "ok": "Máquina comprobada",
+      "failed": "Máquina no comprobada"
+    },
+    "errors": {
+      "evidence": "Las pruebas de la máquina no pasaron la comprobación, así que no se envió nada. Inténtalo de nuevo en un momento.",
+      "reply": "La respuesta llegó incompleta o no se pudo abrir. Inténtalo de nuevo.",
+      "network": "Se cortó la conexión. Inténtalo de nuevo.",
+      "cut": "La respuesta llegó al límite de longitud. Pide el resto para continuar."
+    }
   }
 }

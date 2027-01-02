@@ -42,6 +42,12 @@ export const EGRESS_ALLOW = [
   'api.deepinfra.com',
   'api.openai.com',
   'generativelanguage.googleapis.com',
+  // private chat (extensions/private-chat): sealed messages to Venice; Intel and
+  // NVIDIA get only the evidence of the machine that runs the model
+  'api.venice.ai',
+  'api.trustedservices.intel.com',
+  'certificates.trustedservices.intel.com',
+  'nras.attestation.nvidia.com',
   // busca
   'serpapi.com',
   'api.tavily.com',

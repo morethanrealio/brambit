@@ -231,7 +231,14 @@
     "avatar_live_failed": "Não consegui falar com o avatar agora. Tente de novo.",
     "avatar_no_credit": "Você não tem crédito para falar com o avatar.",
     "avatar_daily_limit": "Você já usou o tempo de hoje com avatares. Tente de novo amanhã.",
-    "avatar_busy": "Muita gente está falando com avatares agora. Tente de novo em alguns minutos."
+    "avatar_busy": "Muita gente está falando com avatares agora. Tente de novo em alguns minutos.",
+    "private_chat_off": "A conversa privada está desligada.",
+    "private_chat_bad_request": "A conversa privada não conseguiu ler este pedido. Recarregue a página e tente de novo.",
+    "private_chat_evidence_unavailable": "As provas da máquina não estão disponíveis agora, então nada foi enviado. Tente de novo daqui a pouco.",
+    "private_chat_provider_down": "O modelo privado não está respondendo agora. Tente de novo daqui a pouco.",
+    "private_chat_too_long": "Esta conversa ficou longa demais para a conversa privada. Limpe para começar outra.",
+    "private_chat_no_credit": "Seus créditos acabaram, então a conversa privada não pode responder.",
+    "private_chat_one_at_a_time": "Espere a resposta anterior terminar."
   },
   "confirm": {
     "common": {
@@ -2810,5 +2817,42 @@
   },
   "avatar": {
     "voice_sample": "Oi! É assim que eu vou soar quando te responder."
+  },
+  "private_chat": {
+    "nav": "<0/> Conversa privada",
+    "page_title": "Conversa privada · {brand}",
+    "title": "Conversa privada",
+    "back": "Voltar",
+    "clear": "Limpar conversa",
+    "placeholder": "Escreva uma mensagem",
+    "send": "Enviar",
+    "stop": "Parar",
+    "writing": "Escrevendo…",
+    "settings": {
+      "title": "Conversa privada",
+      "turn_on": "Ligar o <0>modelo totalmente privado</0>.",
+      "what_it_does": "Adiciona uma conversa criptografada no seu navegador: {brand} repassa as mensagens, mas não consegue ler nem guarda. Só texto, sem a memória, os arquivos, a busca e as contas conectadas do seu assistente. Usa os seus créditos.",
+      "open": "<0>Abrir a conversa privada</0>"
+    },
+    "about": {
+      "title": "O que é privado aqui",
+      "how": "O seu navegador criptografa cada mensagem para uma máquina lacrada, que roda o modelo, depois de conferir as provas assinadas dessa máquina. {brand} repassa as mensagens sem conseguir ler e não guarda nenhuma.",
+      "limits": "Só texto: sem memória, arquivos, busca na internet, contas conectadas, WhatsApp ou rotinas.",
+      "history": "A conversa existe só nesta aba. Fechou, sumiu.",
+      "model": "O modelo responde sem as recusas de costume. Ele pode errar: confira o que for importante.",
+      "trust": "O que a conferência não prova: qual arquivo exato do modelo a máquina carregou e o código desta página, que vem de {brand}.",
+      "usage": "Registramos quanto cada mensagem gastou, nunca o que ela dizia."
+    },
+    "seal": {
+      "checking": "Conferindo a máquina…",
+      "ok": "Máquina conferida",
+      "failed": "Máquina não conferida"
+    },
+    "errors": {
+      "evidence": "As provas da máquina não passaram na conferência, então nada foi enviado. Tente de novo daqui a pouco.",
+      "reply": "A resposta chegou incompleta ou não pôde ser aberta. Tente de novo.",
+      "network": "A conexão caiu. Tente de novo.",
+      "cut": "A resposta bateu no limite de tamanho. Peça o resto para continuar."
+    }
   }
 }
